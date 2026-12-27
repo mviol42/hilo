@@ -1,93 +1,40 @@
-# Multi-stage Dockerfile for Hi-Lo game server
+# Hi-Lo game server: Rust backend serving the built React frontend.
 # Build with: docker build --platform linux/amd64 -t hilo .
 
-# Stage 1: Build all TypeScript code
-FROM node:20-alpine AS builder
-
-WORKDIR /app
-
-# Copy root package file
-COPY package.json ./
-
-# Copy workspace package files
-COPY shared/package*.json ./shared/
-COPY backend/package*.json ./backend/
-COPY frontend/package*.json ./frontend/
-
-# Install all dependencies (including devDependencies for building)
-# Use npm install instead of npm ci to resolve platform-specific optional deps
-RUN npm install
-
-# Copy source code
-COPY shared/ ./shared/
-COPY backend/ ./backend/
-COPY frontend/ ./frontend/
-
-# Build shared package
-WORKDIR /app/shared
-RUN npm run build
-
-# Build backend
-WORKDIR /app/backend
-RUN npm run build
-
-# Build frontend (static assets)
+# Stage 1: frontend static assets
+FROM node:22-alpine AS frontend
 WORKDIR /app/frontend
+COPY frontend/package.json frontend/package-lock.json ./
+RUN npm ci
+COPY frontend/ ./
 RUN npm run build
 
-# Stage 2: Production runtime
-FROM node:20-alpine AS production
-
-# Install wget for health checks
-RUN apk add --no-cache wget
-
-# Create non-root user for security
-RUN addgroup -g 1001 -S nodejs && \
-    adduser -S nodejs -u 1001
-
-# Configure npm for better network resilience
-RUN npm config set fetch-retry-mintimeout 20000 && \
-    npm config set fetch-retry-maxtimeout 120000 && \
-    npm config set fetch-retries 5
-
+# Stage 2: server binary
+FROM rust:1-bookworm AS server
 WORKDIR /app
+COPY Cargo.toml Cargo.lock ./
+COPY crates/ ./crates/
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/app/target \
+    cargo build --release --locked -p hilo-server && \
+    cp target/release/hilo-server /usr/local/bin/hilo-server
 
-# Copy root package file
-COPY package.json ./
+# Stage 3: runtime
+FROM debian:bookworm-slim
+RUN useradd --system --uid 1001 --create-home --home-dir /home/hilo hilo && \
+    mkdir -p /data && chown hilo /data
+COPY --from=server /usr/local/bin/hilo-server /usr/local/bin/hilo-server
+COPY --from=frontend /app/frontend/dist /app/public
 
-# Copy workspace package files
-COPY shared/package*.json ./shared/
-COPY backend/package*.json ./backend/
-COPY frontend/package*.json ./frontend/
+ENV PORT=3000 \
+    STATIC_DIR=/app/public \
+    DATABASE_PATH=/data/hilo.db
 
-# Install only production dependencies
-RUN npm install --omit=dev
-
-# Copy built artifacts from builder stage
-COPY --from=builder /app/shared/dist ./shared/dist
-COPY --from=builder /app/backend/dist ./backend/dist
-COPY --from=builder /app/frontend/dist ./frontend/dist
-
-# Copy shared package.json (needed for runime)
-COPY --from=builder /app/shared/package.json ./shared/
-
-# Change ownership to non-root user
-RUN chown -R nodejs:nodejs /app
-
-# Switch to non-root user
-USER nodejs
-
-# Set environment variables
-ENV NODE_ENV=production
-ENV PORT=3000
-
-# Expose the application port
+USER hilo
+VOLUME /data
 EXPOSE 3000
 
-# Health check
-HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
-  CMD node -e "require('http').get('http://localhost:3000/health', (r) => { process.exit(r.statusCode === 200 ? 0 : 1); }).on('error', () => process.exit(1));"
+HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
+  CMD ["hilo-server", "healthcheck"]
 
-# Start the server
-WORKDIR /app/backend
-CMD ["node", "dist/index.js"]
+CMD ["hilo-server"]

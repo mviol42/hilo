@@ -1,200 +1,136 @@
-import { createContext, useContext, useReducer, useEffect } from 'react'
+import { createContext, useContext, useEffect, useReducer } from 'react'
 import type { ReactNode, Dispatch } from 'react'
-import type { PlayerView, PlayerId, Card } from '@hilo/shared'
-import { socketManager } from '@/services/socket'
+import type { BlowUpReason, Card, PlayerId, PlayerView } from '@/types'
+import { useRoom } from './RoomContext'
 
-interface GameContextState {
+/**
+ * UI state for the game screen: the current view (fed from the room
+ * connection), card selection, and one-shot animations derived from each new
+ * `lastAction`.
+ */
+export interface GameContextState {
   gameState: PlayerView | null
   selectedCards: Card[]
   showFaceUp: boolean
-  lastEvent: {
-    type: 'pile_blown' | 'player_won' | 'turn_change' | null
-    data: any
-  }
-  lastPlayedCards: {
-    cards: Card[]
-    playerName: string
-  } | null
-  pileBlownInfo: {
-    playerId: PlayerId
-    reason: 'ten' | 'four_of_kind'
-  } | null
-  pilePickupInfo: {
-    playerId: PlayerId
-    playerName: string
-    cardCount: number
-    cards?: Card[]
-  } | null
-  /** Tracks the last processed stateVersion for idempotent updates */
+  lastPlayedCards: { cards: Card[]; playerName: string } | null
+  pileBlownInfo: { playerId: PlayerId; reason: BlowUpReason } | null
+  pilePickupInfo: { playerId: PlayerId; playerName: string; cardCount: number; cards: Card[] } | null
+  /** The viewing player just flipped a face-down card. */
+  faceDownReveal: { card: Card; outcome: 'pile' | 'pickup' } | null
   lastStateVersion: number
 }
 
-type GameAction =
-  | { type: 'SET_GAME_STATE'; payload: PlayerView }
+export type GameAction =
+  | { type: 'SET_GAME_STATE'; payload: PlayerView; me?: PlayerId | null }
   | { type: 'CLEAR_GAME_STATE' }
   | { type: 'TOGGLE_CARD_SELECTION'; payload: Card }
   | { type: 'CLEAR_SELECTION' }
   | { type: 'TOGGLE_FACE_UP' }
   | { type: 'SET_SHOW_FACE_UP'; payload: boolean }
-  | { type: 'TURN_CHANGED'; payload: { activePlayerId: PlayerId } }
-  | { type: 'PLAYER_WON'; payload: { winnerId: PlayerId; winnerName: string } }
-  | { type: 'CLEAR_LAST_EVENT' }
   | { type: 'CLEAR_LAST_PLAYED' }
   | { type: 'CLEAR_PILE_BLOWN' }
   | { type: 'CLEAR_PILE_PICKUP' }
+  | { type: 'CLEAR_FACE_DOWN_REVEAL' }
 
-function gameReducer(state: GameContextState, action: GameAction): GameContextState {
+export const initialGameState: GameContextState = {
+  gameState: null,
+  selectedCards: [],
+  showFaceUp: false,
+  lastPlayedCards: null,
+  pileBlownInfo: null,
+  pilePickupInfo: null,
+  faceDownReveal: null,
+  lastStateVersion: -1,
+}
+
+const noAnimations = {
+  lastPlayedCards: null,
+  pileBlownInfo: null,
+  pilePickupInfo: null,
+  faceDownReveal: null,
+}
+
+export function gameReducer(state: GameContextState, action: GameAction): GameContextState {
   switch (action.type) {
     case 'SET_GAME_STATE': {
-      const newState = action.payload
-
-      // If this is a different game, reset version tracking and accept the new state
-      // This handles the play-again flow where new game has version 1 but old game had version 53
-      const isDifferentGame = state.gameState && state.gameState.id !== newState.id
-      if (isDifferentGame) {
-        console.log('[GameContext] Different game detected, resetting state:', {
-          oldGameId: state.gameState?.id?.substring(0, 8),
-          newGameId: newState.id?.substring(0, 8),
-          newVersion: newState.stateVersion,
-        })
-      }
-
-      // Idempotent state update: skip if we've already processed this or a newer version
-      // This prevents duplicate processing from heartbeats or retried updates
-      // But allow if it's a different game (different ID means new game, reset tracking)
-      if (!isDifferentGame && newState.stateVersion <= state.lastStateVersion) {
-        console.log('[GameContext] Skipping stale state update:', {
-          received: newState.stateVersion,
-          current: state.lastStateVersion,
-        })
+      const next = action.payload
+      const prev = state.gameState
+      const sameGame = prev !== null && prev.id === next.id
+      if (sameGame && next.stateVersion <= state.lastStateVersion) {
         return state
       }
 
-      let lastPlayedCards: GameContextState['lastPlayedCards'] = null
-      let pileBlownInfo: GameContextState['pileBlownInfo'] = null
-      let pilePickupInfo: GameContextState['pilePickupInfo'] = null
+      // Keep only selected cards that are still ours.
+      const owned = new Set([...next.myHand, ...next.myFaceUp].map((c) => c.id))
+      const selectedCards = sameGame ? state.selectedCards.filter((c) => owned.has(c.id)) : []
 
-      // Read action info from server-provided lastAction
-      if (newState.lastAction) {
-        const { type, playerId, playerName, cards, blowUpReason, pickedUpCount } = newState.lastAction
-        console.log('[GameContext] lastAction received:', { type, playerName, cards, blowUpReason, pickedUpCount })
-
-        // Set lastPlayedCards for play_cards or blow_up actions (actions with cards)
-        if ((type === 'play_cards' || type === 'blow_up') && cards && cards.length > 0) {
-          lastPlayedCards = { cards, playerName }
-        }
-
-        // Set pileBlownInfo if this was a blow-up
-        if (type === 'blow_up' && blowUpReason) {
-          pileBlownInfo = { playerId, reason: blowUpReason }
-        }
-
-        // Set pilePickupInfo if this was a pickup
-        if (type === 'pickup_pile' && pickedUpCount !== undefined) {
-          pilePickupInfo = { playerId, playerName, cardCount: pickedUpCount, cards }
-        }
-      } else {
-        console.log('[GameContext] No lastAction in state update')
-      }
-
-      console.log('[GameContext] Applying state update:', {
-        version: newState.stateVersion,
-        phase: newState.phase,
-      })
-
-      return {
+      const base: GameContextState = {
         ...state,
-        gameState: newState,
-        lastPlayedCards,
-        pileBlownInfo,
-        pilePickupInfo,
-        lastStateVersion: newState.stateVersion,
+        ...(sameGame ? {} : noAnimations),
+        gameState: next,
+        selectedCards,
+        lastStateVersion: next.stateVersion,
       }
+
+      // Animate a new action only once, and never on first load.
+      const action_ = next.lastAction
+      if (!sameGame || !action_ || action_.seq === prev.lastAction?.seq) {
+        return base
+      }
+      const { type, playerId, playerName, cards, blowUpReason, pickedUpCount, fromFaceDown } = action_
+
+      if (fromFaceDown && playerId === action.me && cards.length > 0) {
+        return {
+          ...base,
+          ...noAnimations,
+          faceDownReveal: { card: cards[0], outcome: type === 'pickup_pile' ? 'pickup' : 'pile' },
+        }
+      }
+      if (type === 'play_cards' || type === 'blow_up') {
+        return {
+          ...base,
+          lastPlayedCards: cards.length > 0 ? { cards, playerName } : null,
+          pileBlownInfo: type === 'blow_up' && blowUpReason ? { playerId, reason: blowUpReason } : null,
+          pilePickupInfo: null,
+        }
+      }
+      if (type === 'pickup_pile') {
+        return {
+          ...base,
+          lastPlayedCards: null,
+          pileBlownInfo: null,
+          pilePickupInfo: { playerId, playerName, cardCount: pickedUpCount ?? 0, cards },
+        }
+      }
+      return base
     }
     case 'CLEAR_GAME_STATE':
-      return {
-        gameState: null,
-        selectedCards: [],
-        showFaceUp: false,
-        lastEvent: { type: null, data: null },
-        lastPlayedCards: null,
-        pileBlownInfo: null,
-        pilePickupInfo: null,
-        lastStateVersion: -1, // Reset to allow any new game state
-      }
+      return initialGameState
     case 'TOGGLE_CARD_SELECTION': {
       const card = action.payload
-      const isSelected = state.selectedCards.some(
-        (c) => c.rank === card.rank && c.suit === card.suit
-      )
-
-      if (isSelected) {
-        return {
-          ...state,
-          selectedCards: state.selectedCards.filter(
-            (c) => !(c.rank === card.rank && c.suit === card.suit)
-          ),
-        }
+      if (state.selectedCards.some((c) => c.id === card.id)) {
+        return { ...state, selectedCards: state.selectedCards.filter((c) => c.id !== card.id) }
       }
-
-      // If selecting a different rank, clear previous selection
+      // Selecting a different rank starts a new selection.
       if (state.selectedCards.length > 0 && state.selectedCards[0].rank !== card.rank) {
-        return {
-          ...state,
-          selectedCards: [card],
-        }
+        return { ...state, selectedCards: [card] }
       }
-
-      return {
-        ...state,
-        selectedCards: [...state.selectedCards, card],
-      }
+      return { ...state, selectedCards: [...state.selectedCards, card] }
     }
     case 'CLEAR_SELECTION':
-      return {
-        ...state,
-        selectedCards: [],
-      }
+      return { ...state, selectedCards: [] }
     case 'TOGGLE_FACE_UP':
-      return {
-        ...state,
-        showFaceUp: !state.showFaceUp,
-      }
+      return { ...state, showFaceUp: !state.showFaceUp }
     case 'SET_SHOW_FACE_UP':
-      return {
-        ...state,
-        showFaceUp: action.payload,
-      }
-    case 'TURN_CHANGED':
-      return {
-        ...state,
-        lastEvent: { type: 'turn_change', data: action.payload },
-      }
-    case 'PLAYER_WON':
-      return {
-        ...state,
-        lastEvent: { type: 'player_won', data: action.payload },
-      }
-    case 'CLEAR_LAST_EVENT':
-      return {
-        ...state,
-        lastEvent: { type: null, data: null },
-      }
+      return { ...state, showFaceUp: action.payload }
     case 'CLEAR_LAST_PLAYED':
-      return {
-        ...state,
-        lastPlayedCards: null,
-      }
+      return { ...state, lastPlayedCards: null }
     case 'CLEAR_PILE_BLOWN':
-      return {
-        ...state,
-        pileBlownInfo: null,
-      }
+      return { ...state, pileBlownInfo: null }
     case 'CLEAR_PILE_PICKUP':
-      return {
-        ...state,
-        pilePickupInfo: null,
-      }
+      return { ...state, pilePickupInfo: null }
+    case 'CLEAR_FACE_DOWN_REVEAL':
+      return { ...state, faceDownReveal: null }
     default:
       return state
   }
@@ -207,73 +143,21 @@ interface GameContextValue extends GameContextState {
 const GameContext = createContext<GameContextValue | undefined>(undefined)
 
 export function GameProvider({ children }: { children: ReactNode }) {
-  const [state, dispatch] = useReducer(gameReducer, {
-    gameState: null,
-    selectedCards: [],
-    showFaceUp: false,
-    lastEvent: { type: null, data: null },
-    lastPlayedCards: null,
-    pileBlownInfo: null,
-    pilePickupInfo: null,
-    lastStateVersion: -1, // Start at -1 to accept any initial state (version 0+)
-  })
+  const [state, dispatch] = useReducer(gameReducer, initialGameState)
+  const { state: room } = useRoom()
+  const game = room?.snapshot?.game ?? null
+  const me = room?.playerId ?? null
+  const hasSnapshot = !!room?.snapshot
 
-  // Set up WebSocket listeners
   useEffect(() => {
-    // Wait for socket to be connected before setting up listeners
-    const setupListeners = () => {
-      if (!socketManager.isConnected()) {
-        console.log('[GameContext] Socket not connected, waiting...')
-        // Retry after a short delay
-        const timeout = setTimeout(setupListeners, 100)
-        return () => clearTimeout(timeout)
-      }
-
-      const cleanupFns: Array<() => void> = []
-
-      try {
-        console.log('[GameContext] Setting up game event listeners')
-
-        cleanupFns.push(
-          socketManager.onGameStateUpdate((data) => {
-            console.log('[GameContext] Received game state update:', data.gameState.phase)
-            dispatch({ type: 'SET_GAME_STATE', payload: data.gameState })
-          })
-        )
-
-        cleanupFns.push(
-          socketManager.onGameTurnChange((data) => {
-            console.log('[GameContext] Turn changed to:', data.activePlayerId)
-            dispatch({ type: 'TURN_CHANGED', payload: data })
-          })
-        )
-
-        // Note: pileBlown info is now read from lastAction in game:stateUpdate
-
-        cleanupFns.push(
-          socketManager.onGamePlayerWon((data) => {
-            console.log('[GameContext] Player won:', data.winnerId)
-            dispatch({ type: 'PLAYER_WON', payload: data })
-          })
-        )
-      } catch (error) {
-        console.error('Failed to set up game event listeners:', error)
-      }
-
-      return () => {
-        console.log('[GameContext] Cleaning up game event listeners')
-        cleanupFns.forEach((cleanup) => cleanup())
-      }
+    if (game) {
+      dispatch({ type: 'SET_GAME_STATE', payload: game, me })
+    } else if (hasSnapshot) {
+      dispatch({ type: 'CLEAR_GAME_STATE' })
     }
+  }, [game, me, hasSnapshot])
 
-    return setupListeners()
-  }, [])
-
-  return (
-    <GameContext.Provider value={{ ...state, dispatch }}>
-      {children}
-    </GameContext.Provider>
-  )
+  return <GameContext.Provider value={{ ...state, dispatch }}>{children}</GameContext.Provider>
 }
 
 export function useGame() {

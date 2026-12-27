@@ -1,70 +1,104 @@
-# HILO Backend
-* Manages the state for the lobby and game.
-* Serves frontend pages over http.
-* Connects clients to server with SocketIO.
-* Stores the state in Redis. (Game log).
-* Implements a game engine.
+# Hi-Lo Backend
 
-Constraints:
-* Written in typescript, to share common type definitions between frontend and backend.
-* Express.js for the backend server
-* SocketIO integrated with Express.js for the socket backend.
+A single Rust binary (`hilo-server`) that serves the SPA, a small HTTP API and one WebSocket per
+browser tab.
 
-## Lobby -> Game
-There's a state machine to go from lobby to game start, as described in the frontend-design
+## Crates
 
-Create -> Join -> Start, where one player is the leader and the other players join.
+- **hilo-engine**: the rules. `Game::new(players, deck_strategy, rng)` deals; `Game::apply(seat,
+  action)` either returns events and commits, or returns a `RuleError` and changes nothing. No I/O,
+  so it is tested exhaustively, including property tests over random games.
+- **hilo-protocol**: every type that crosses the wire. `ts-rs` exports them to
+  `frontend/src/generated/`, so the frontend can't drift from the server.
+- **hilo-server**: axum, room actors and SQLite.
 
-## Game
-The game proceeds from Setup -> Turn (-> Turn -> Turn -> Turn...) -> End.
+## Rooms are actors
 
-At each action, there is an item added to the log for each action, and a "current state" broadcast out.
+Every room is one tokio task that owns its state (`RoomState`: members, lobby status, current game).
+HTTP handlers and WebSocket connections send it messages, which it handles one at a time.
+Concurrent joins, simultaneous face-up selection and so on can't race, which was the main
+source of bugs in the old Redis read-modify-write design.
 
-## Architecture Rule: WebSockets are Read-Only
+After every change the actor:
 
-**RULE: WebSockets are READ ONLY. ALL mutating actions MUST be done through the HTTP API.**
+1. bumps `version`,
+2. queues a snapshot for the persister (one background task, one SQLite transaction per batch,
+   latest write per room wins, never overwrites a newer version),
+3. sends each connection its own `snapshot` (lobby + that player's view of the game).
 
-### Rationale
+Rooms with no connections are unloaded after `ROOM_IDLE_UNLOAD_SECS` and transparently reloaded
+from SQLite on the next request. Rooms survive restarts; graceful shutdown flushes every room.
 
-This architectural constraint separates concerns between state mutation and state notification:
+## Identity
 
-- **HTTP API**: Handles all mutations (create, update, delete operations)
-  - Provides request/response semantics with explicit success/error handling
-  - Enables idempotent operations (safe to retry)
-  - Easier to test, secure, and audit
-  - Can be load-balanced independently
-  - Standard REST patterns apply
+`POST /api/rooms/{id}/join` returns `{roomId, playerId, token}`. The token (32 random bytes) is the
+only credential; it is never broadcast. The browser keeps it in `localStorage`
+(`hilo:session:<roomId>`) and presents it when opening the socket.
 
-- **WebSocket**: Handles all notifications (read-only broadcasts)
-  - Pushes state updates to all connected clients
-  - Notifies clients of events in real-time
-  - Maintains persistent connection for low-latency updates
-  - Clients subscribe by joining Socket.IO rooms (lobby/game rooms)
+## Presence
 
-### Implementation Pattern
+A player may have several sockets (tabs). They are *connected* while at least one is open.
 
-1. **Client wants to mutate state** (e.g., play cards):
-   - Client sends HTTP POST to `/api/game/{gameId}/play-cards`
-   - Server validates, mutates state, persists to Redis
-   - Server returns HTTP 200/400 response to client
-   - Server broadcasts WebSocket `game:stateUpdate` event to all players in the room (including the one who issued the POST request)
+Mobile browsers close the socket (or freeze the page) as soon as the tab is in the background,
+for example while the player switches to a messaging app to send the invite link. Being offline
+for a few minutes must therefore never cost anyone their seat:
 
-2. **Client receives state update**:
-   - All clients listening on WebSocket receive `game:stateUpdate`
-   - Clients update their local view
-   - No acknowledgment required (fire-and-forget notification)
+- **Lobby seats.** A player whose last socket closes keeps their seat, and their ready flag, for
+  `LOBBY_GRACE_SECS` (15 minutes). Each disconnect starts a numbered grace timer, so a stale
+  timer can never remove someone who came back. When a room is loaded from the database
+  (restart, or after idling out of memory) every member gets a fresh grace period.
+- **Games.** Nobody is ever removed for disconnecting: they are marked offline and can return.
+- **Starting.** Every non-leader must be ready, online or not, and there must be at least two
+  players. Offline players who are ready are dealt in. Players are assumed to be talking to each
+  other, so instead of automatic rules the leader can remove anyone holding things up (`kick`,
+  lobby only); the removed player's sockets get `rejected {code: "removed"}`.
+- **Leadership.** If the leader has been offline for `LEADER_HANDOFF_SECS` (3 minutes) while the
+  lobby is waiting, the first connected member becomes leader (moved to the front of the list,
+  ready flag cleared); the old leader keeps their seat as an ordinary player. If nobody else is
+  connected at that moment, the handoff happens as soon as someone connects. Explicitly leaving
+  hands over at once.
 
-### Enforcement
+The keepalive (`PING_INTERVAL_SECS` / `CLIENT_TIMEOUT_SECS`) only detects dead sockets. The
+client reconnects forever with backoff, and immediately when the tab becomes visible again
+(`visibilitychange`, `pageshow`, `online`); a socket that looks open but has been silent for
+longer than a ping interval at that point is replaced straight away.
 
-- Backend MUST reject any WebSocket events that attempt to mutate state
-- All mutation event handlers should return error responses
-- Client MUST use HTTP API for all mutations
-- WebSocket events should only be used for server-to-client broadcasts
+## HTTP
 
-### Benefits
+| Method | Path | Result |
+|---|---|---|
+| `POST` | `/api/rooms` | `{roomId}` |
+| `GET` | `/api/rooms/{id}` | `{exists, status, playerCount, joinable}` |
+| `POST` | `/api/rooms/{id}/join` | body `{name?}` → `{roomId, playerId, token}`; 404 `room_not_found`, 409 `game_in_progress` / `room_full` |
+| `GET` | `/health` | `{status: "ok"}` (also checks the database) |
 
-- **State Consistency**: Single source of truth for mutations (HTTP API)
-- **Scalability**: State mutations can be load-balanced; WebSocket tied to server
-- **Security**: Easier to secure and audit HTTP endpoints
-- **Testability**: State mutations testable without WebSocket infrastructure
-- **Clarity**: Clear separation between commands (HTTP) and events (WebSocket)
+Everything else falls back to the SPA's `index.html`.
+
+## WebSocket protocol
+
+`GET /ws?room=<id>&token=<token>`. JSON text frames, tagged by `t`.
+
+Server → client:
+
+- `welcome {roomId, playerId}`: first message on a good connection.
+- `snapshot {version, lobby, game}`: full state for this player. Sent on connect and after
+  every change. Versions only increase within a room; the client ignores anything older than
+  what it has.
+- `ack {id, ok, error}`: the result of a command. The snapshot reflecting a successful command is
+  always sent **before** its ack.
+- `ping`: every `PING_INTERVAL_SECS`; reply `pong`. Clients silent for `CLIENT_TIMEOUT_SECS` are
+  dropped.
+- `rejected {error}`: bad room or token; the socket then closes with code 4001 and the client
+  must not retry.
+
+Client → server: `cmd {id, cmd}` and `pong`. Commands: `setReady`, `setName`, `leave`, `kick
+{playerId}` and `start {deckStrategy}` (leader only, lobby only), `selectFaceUp {cardIds}`, `play {cardIds}`, `playFaceDown {slot}`,
+`pickUp {faceUpCardIds}`, `playAgain`.
+
+There is no "rejoin" step: reconnecting is just opening the socket again, and the first snapshot
+is the complete state.
+
+## Persistence
+
+SQLite (WAL) table `rooms(id, version, updated_at, data)`, where `data` is the serialized
+`RoomState`. Rooms untouched for `ROOM_RETENTION_SECS` are purged hourly.

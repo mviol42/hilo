@@ -1,118 +1,54 @@
 import axios, { AxiosError } from 'axios'
-import type { AxiosInstance } from 'axios'
-import type {
-  CreateLobbyResponse,
-  JoinLobbyRequest,
-  JoinLobbyResponse,
-  LobbyStatusResponse,
-  ReadyLobbyRequest,
-  ReadyLobbyResponse,
-  LeaveLobbyRequest,
-  LeaveLobbyResponse,
-  StartGameRequest,
-  StartGameResponse,
-  SelectFaceUpRequest,
-  SelectFaceUpResponse,
-  PlayCardsRequest,
-  PlayCardsResponse,
-  PickUpPileRequest,
-  PickUpPileResponse,
-  PlayAgainRequest,
-  PlayAgainResponse,
-  RejoinRequest,
-  RejoinResponse,
-  ErrorResponse,
-} from '@hilo/shared'
+import type { CreateRoomResponse, ErrorBody, JoinRoomResponse, RoomStatusResponse } from '@/types'
 import { config } from '@/config'
+import { saveSession } from './sessions'
 
-class ApiClient {
-  private client: AxiosInstance
+/** An HTTP error with the server's error code, if it sent one. */
+export class ApiError extends Error {
+  readonly status: number | null
+  readonly code: string
 
-  constructor() {
-    this.client = axios.create({
-      baseURL: config.apiUrl,
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      timeout: 10000,
-    })
-
-    // Add response interceptor for error handling
-    this.client.interceptors.response.use(
-      (response) => response,
-      (error: AxiosError<ErrorResponse>) => {
-        console.error('API Error:', error.response?.data || error.message)
-        throw error
-      }
-    )
-  }
-
-  // Lobby endpoints
-
-  async createLobby(): Promise<CreateLobbyResponse> {
-    const response = await this.client.post<CreateLobbyResponse>('/api/lobby/create')
-    return response.data
-  }
-
-  async getLobbyStatus(lobbyId: string): Promise<LobbyStatusResponse> {
-    const response = await this.client.get<LobbyStatusResponse>(`/api/lobby/${lobbyId}/status`)
-    return response.data
-  }
-
-  async joinLobby(request: JoinLobbyRequest): Promise<JoinLobbyResponse> {
-    const response = await this.client.post<JoinLobbyResponse>('/api/lobby/join', request)
-    return response.data
-  }
-
-  async readyLobby(request: ReadyLobbyRequest): Promise<ReadyLobbyResponse> {
-    const response = await this.client.post<ReadyLobbyResponse>('/api/lobby/ready', request)
-    return response.data
-  }
-
-  async leaveLobby(request: LeaveLobbyRequest): Promise<LeaveLobbyResponse> {
-    const response = await this.client.post<LeaveLobbyResponse>('/api/lobby/leave', request)
-    return response.data
-  }
-
-  // Game endpoints
-
-  async startGame(request: StartGameRequest): Promise<StartGameResponse> {
-    const response = await this.client.post<StartGameResponse>('/api/game/start', request)
-    return response.data
-  }
-
-  async selectFaceUp(request: SelectFaceUpRequest): Promise<SelectFaceUpResponse> {
-    console.log('[ApiClient] selectFaceUp request:', {
-      gameId: request.gameId?.substring(0, 8),
-      playerId: request.playerId?.substring(0, 8),
-      cards: request.cards?.length,
-    })
-    const response = await this.client.post<SelectFaceUpResponse>('/api/game/select-faceup', request)
-    console.log('[ApiClient] selectFaceUp response received, phase:', response.data.gameState.phase)
-    return response.data
-  }
-
-  async playCards(request: PlayCardsRequest): Promise<PlayCardsResponse> {
-    const response = await this.client.post<PlayCardsResponse>('/api/game/play-cards', request)
-    return response.data
-  }
-
-  async pickUpPile(request: PickUpPileRequest): Promise<PickUpPileResponse> {
-    const response = await this.client.post<PickUpPileResponse>('/api/game/pickup-pile', request)
-    return response.data
-  }
-
-  async playAgain(request: PlayAgainRequest): Promise<PlayAgainResponse> {
-    const response = await this.client.post<PlayAgainResponse>('/api/game/play-again', request)
-    return response.data
-  }
-
-  // Session endpoints
-
-  async rejoinSession(request: RejoinRequest): Promise<RejoinResponse> {
-    const response = await this.client.post<RejoinResponse>('/api/session/rejoin', request)
-    return response.data
+  constructor(status: number | null, body: Partial<ErrorBody> | undefined, fallback: string) {
+    super(body?.message || fallback)
+    this.status = status
+    this.code = body?.code || (status === null ? 'network_error' : 'http_error')
   }
 }
 
-export const apiClient = new ApiClient()
+const client = axios.create({
+  baseURL: config.apiUrl,
+  headers: { 'Content-Type': 'application/json' },
+  timeout: 10000,
+})
+
+async function call<T>(fn: () => Promise<{ data: T }>, fallback: string): Promise<T> {
+  try {
+    return (await fn()).data
+  } catch (error) {
+    const e = error as AxiosError<ErrorBody>
+    throw new ApiError(e.response?.status ?? null, e.response?.data, fallback)
+  }
+}
+
+export const apiClient = {
+  createRoom(): Promise<CreateRoomResponse> {
+    return call(() => client.post<CreateRoomResponse>('/api/rooms'), 'Failed to create room')
+  },
+
+  getRoomStatus(roomId: string): Promise<RoomStatusResponse> {
+    return call(
+      () => client.get<RoomStatusResponse>(`/api/rooms/${encodeURIComponent(roomId)}`),
+      'Failed to check room',
+    )
+  },
+
+  /** Join a room and remember the credentials for it. */
+  async joinRoom(roomId: string, name?: string): Promise<JoinRoomResponse> {
+    const response = await call(
+      () => client.post<JoinRoomResponse>(`/api/rooms/${encodeURIComponent(roomId)}/join`, { name: name || undefined }),
+      'Failed to join room',
+    )
+    saveSession(response.roomId, { playerId: response.playerId, token: response.token })
+    return response
+  },
+}

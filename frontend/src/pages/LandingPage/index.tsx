@@ -1,53 +1,49 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { apiClient } from '@/services/api'
-import { socketManager } from '@/services/socket'
-import { usePlayer, useUI, useLobby } from '@/context'
+import { apiClient, ApiError } from '@/services/api'
+import { usePlayer, useUI, useRoom } from '@/context'
 import { Button, Input, HowToPlayModal } from '@/components'
+
+/** Accept a bare room id or a pasted invite link. */
+function parseRoomInput(input: string): string {
+  const trimmed = input.trim()
+  try {
+    return new URL(trimmed).searchParams.get('id') || trimmed
+  } catch {
+    return trimmed
+  }
+}
 
 export function LandingPage() {
   const navigate = useNavigate()
-  const { playerId, playerName, setPlayerName } = usePlayer()
+  const { playerName, setPlayerName } = usePlayer()
   const { showToast, setIsLoading } = useUI()
-  const { dispatch: lobbyDispatch } = useLobby()
+  const { disconnect } = useRoom()
 
   const [lobbyIdInput, setLobbyIdInput] = useState('')
   const [joinError, setJoinError] = useState<string | null>(null)
   const [nameInput, setNameInput] = useState(playerName || '')
   const [showHowToPlay, setShowHowToPlay] = useState(false)
 
+  // Leaving to the home screen closes any room connection.
+  useEffect(() => disconnect(), [disconnect])
+
+  const rememberName = () => {
+    if (nameInput.trim()) {
+      setPlayerName(nameInput.trim())
+    }
+  }
+
   const handleCreateLobby = async () => {
     try {
       setIsLoading(true)
       setJoinError(null)
-
-      // Save player name if provided
-      if (nameInput.trim()) {
-        setPlayerName(nameInput.trim())
-      }
-
-      // Create lobby via API
-      const response = await apiClient.createLobby()
-      const { lobbyId } = response
-
-      // Join the newly created lobby
-      const joinResponse = await apiClient.joinLobby({
-        lobbyId,
-        playerId,
-        playerName: nameInput.trim() || undefined,
-      })
-
-      // Update lobby context
-      lobbyDispatch({ type: 'SET_LOBBY', payload: joinResponse.lobby })
-
-      // Connect to WebSocket room
-      socketManager.connect()
-      socketManager.joinSession(playerId, lobbyId)
-
-      // Navigate to lobby page
-      navigate(`/lobby?id=${lobbyId}`)
+      rememberName()
+      const { roomId } = await apiClient.createRoom()
+      await apiClient.joinRoom(roomId, nameInput.trim())
+      navigate(`/lobby?id=${roomId}`)
       showToast('Lobby created successfully!', 'success')
-    } catch (error: any) {
+    } catch (error) {
       console.error('Failed to create lobby:', error)
       showToast('Failed to create lobby. Please try again.', 'error')
     } finally {
@@ -56,47 +52,24 @@ export function LandingPage() {
   }
 
   const handleJoinLobby = async () => {
+    const roomId = parseRoomInput(lobbyIdInput)
+    if (!roomId) {
+      setJoinError('Please enter a room ID')
+      return
+    }
     try {
       setIsLoading(true)
       setJoinError(null)
-
-      if (!lobbyIdInput.trim()) {
-        setJoinError('Please enter a room ID')
-        return
-      }
-
-      // Save player name if provided
-      if (nameInput.trim()) {
-        setPlayerName(nameInput.trim())
-      }
-
-      // Join lobby via API
-      const joinResponse = await apiClient.joinLobby({
-        lobbyId: lobbyIdInput.trim(),
-        playerId,
-        playerName: nameInput.trim() || undefined,
-      })
-
-      // Update lobby context
-      lobbyDispatch({ type: 'SET_LOBBY', payload: joinResponse.lobby })
-
-      // Connect to WebSocket room
-      socketManager.connect()
-      socketManager.joinSession(playerId, lobbyIdInput.trim())
-
-      // Navigate to lobby page
-      navigate(`/lobby?id=${lobbyIdInput.trim()}`)
+      rememberName()
+      await apiClient.joinRoom(roomId, nameInput.trim())
+      navigate(`/lobby?id=${roomId}`)
       showToast('Joined lobby successfully!', 'success')
-    } catch (error: any) {
-      console.error('Failed to join lobby:', error)
-
-      const status = error.response?.status
-      const message = error.response?.data?.message
-
-      if (status === 404) {
+    } catch (error) {
+      const e = error as ApiError
+      if (e.status === 404) {
         setJoinError('Lobby not found')
-      } else if (status === 409) {
-        setJoinError(message || 'Cannot join lobby (game may have started)')
+      } else if (e.status === 409) {
+        setJoinError(e.message || 'Cannot join lobby (game may have started)')
       } else {
         setJoinError('Failed to join lobby. Please try again.')
       }

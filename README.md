@@ -1,157 +1,71 @@
 # Hi-Lo Card Game
 
-A multiplayer card game implementation with TypeScript backend and real-time communication.
+A real-time multiplayer card game: a Rust server (axum + WebSockets + SQLite) and a React frontend.
 
-## Project Structure
+## Layout
 
 ```
 hilo/
-├── shared/                    # Shared TypeScript types
-│   ├── types/                 # Type definitions
-│   └── package.json
-├── backend/                   # Backend server
-│   ├── src/                   # Source code
-│   ├── tests/                 # Tests
-│   │   ├── unit/             # Unit tests
-│   │   └── integration/      # Integration tests
-│   └── package.json
-├── client/                    # CLI client
-│   ├── src/                   # Source code
-│   └── package.json
-├── .claude/                   # Claude Code skills
-│   └── skills/
-│       ├── backend-unit-testing/
-│       └── backend-integration-testing/
-└── .planning/                 # Implementation planning docs
-    └── backend/
-```
-
-## Setup
-
-### Install Dependencies
-
-```bash
-# Install all workspace dependencies
-npm install
-
-# Or install individually
-cd shared && npm install
-cd backend && npm install
-cd client && npm install
-```
-
-### Build
-
-```bash
-# Build shared types first
-cd shared && npm run build
-
-# Build backend
-cd backend && npm run build
-
-# Build client
-cd client && npm run build
-
-# Or build everything
-npm run build
+├── crates/
+│   ├── engine/      # hilo-engine: pure game rules (no I/O), heavily tested
+│   ├── protocol/    # hilo-protocol: wire types; generates frontend/src/generated/*.ts
+│   └── server/      # hilo-server: HTTP + WebSocket server, room actors, SQLite persistence
+├── frontend/        # React + Vite + Tailwind SPA
+├── docs/            # Design notes and game rules
+├── Dockerfile       # Builds frontend + server into one small image
+└── docker-compose.yml
 ```
 
 ## Development
 
-### Run Backend Server
+Prerequisites: Rust (stable, via `rustup`) and Node 22+.
 
 ```bash
-cd backend
-npm run dev
+# Server on :3000 (creates data/hilo.db)
+cargo run -p hilo-server
+
+# Frontend dev server on :5173, proxying /api and /ws to :3000
+cd frontend && npm install && npm run dev
 ```
 
-The server will start on port 3000 (configurable via PORT environment variable).
+To serve the built frontend from the Rust server instead: `cd frontend && npm run build`, then
+`cargo run -p hilo-server` serves `frontend/dist` automatically.
 
-### Run CLI Client
+### Configuration (environment variables)
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `PORT` | `3000` | Listen port |
+| `DATABASE_PATH` | `data/hilo.db` | SQLite file |
+| `STATIC_DIR` | `frontend/dist` if present | Built SPA to serve |
+| `LOBBY_GRACE_SECS` | `900` | How long a disconnected player keeps their lobby seat (in a game, seats are never lost) |
+| `LEADER_HANDOFF_SECS` | `180` | How long the leader may be disconnected from the lobby before the first connected player becomes leader |
+| `ROOM_IDLE_UNLOAD_SECS` | `600` | Unload rooms from memory after this long without connections |
+| `ROOM_RETENTION_SECS` | `86400` | Delete rooms untouched for this long |
+| `PING_INTERVAL_SECS` / `CLIENT_TIMEOUT_SECS` | `15` / `45` | WebSocket keepalive (dead-socket detection only; a dropped socket does not cost the player their seat) |
+| `RUST_LOG` | `hilo_server=info,tower_http=warn` | Log filter |
+
+### Tests
 
 ```bash
-cd client
-npm start
+cargo test --workspace          # engine rules + property tests, protocol, server integration tests
+cargo clippy --workspace --all-targets
+
+cd frontend
+npx vitest run                  # components, reducer, connection, page flows
+npm run lint && npm run build
 ```
 
-The client will connect to the backend server at `http://localhost:3000` (configurable via SERVER_URL environment variable).
+`cargo test -p hilo-protocol` regenerates the TypeScript types in `frontend/src/generated/`;
+commit them when the protocol changes.
 
-For detailed client usage instructions, see [`client/README.md`](client/README.md).
+## How it works
 
-### Testing
-
-#### Unit Tests
-
-```bash
-cd backend
-npm test                    # Run all unit tests (32 tests)
-npm run test:watch          # Watch mode
-npm run test:coverage       # With coverage
-```
-
-**Current test coverage:**
-- ✅ Shared type imports verification (17 tests)
-- ✅ Shared constants verification (12 tests)
-- ✅ Sample test suite (3 tests)
-
-The shared types import tests verify that:
-- All type definitions from `@hilo/shared` can be imported
-- Card, Player, Lobby, Game, API, and Event types work correctly
-- Constants (RANK_ORDER, SPECIAL_RANKS) are accessible
-- Types can be used together in complex scenarios
-
-#### Integration Tests
-
-```bash
-cd backend
-npm run test:integration    # Run integration tests (5 tests)
-npm run test:all           # Run all tests (37 total)
-```
-
-**Current integration tests:**
-- ✅ Health check endpoint (3 tests)
-- ✅ Server status verification (2 tests)
-
-The integration tests verify that:
-- Express server starts and responds to HTTP requests
-- Health check endpoint returns correct status
-- Socket.IO server is properly initialized
-- Server cleanup works correctly
-
-### Claude Code Skills
-
-This project includes Claude Code skills to guide development workflows:
-
-- **backend**: Overall backend development workflow and quality standards
-  - Enforces planning before coding
-  - Requires all tests to pass before completion
-  - Ensures linting and build succeed
-  - Provides Definition of Done checklist
-
-- **backend-unit-testing**: Red-green-refactor TDD cycle
-  - Unit test patterns and examples
-  - Test organization guidelines
-
-- **backend-integration-testing**: Integration testing workflows
-  - HTTP API testing with supertest
-  - WebSocket testing patterns
-
-These skills are automatically discovered by Claude Code when working on the project.
-
-## Technology Stack
-
-- **Language**: TypeScript
-- **Server**: Express.js
-- **Real-time**: Socket.IO
-- **Database**: Redis
-- **Testing**: Vitest
-- **Linting**: ESLint
-- **Client**: Node.js CLI with Socket.IO client, Axios, Chalk
-
-## Implementation Plan
-
-See `.planning/backend/` for detailed implementation tasks and specifications.
+See [docs/backend-design.md](docs/backend-design.md) for the architecture and wire protocol and
+[docs/game-rules.md](docs/game-rules.md) for the rules.
 
 ## Deployment
-To deploy, go to `/hilo`. Then, run `./app.sh` which builds the frontend/backend into a docker image. Next, run `./app.sh push` which pushes that image to docker hub.
-Finally, (step for Mike) go to the `hilo` vm on your Proxmox server and run `docker-compose pull` followed by `docker-compose up`.
+
+`./app.sh push` builds the image and pushes it to Docker Hub. On the server (the `hilo` VM):
+`docker compose pull && docker compose up -d`. Data lives in `HILO_DATA_PATH` (default
+`/var/usr/hilo`), mounted at `/data`. See [DOCKER.md](DOCKER.md).

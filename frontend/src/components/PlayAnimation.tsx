@@ -1,5 +1,5 @@
 import { useEffect } from 'react'
-import type { Card as CardType } from '@hilo/shared'
+import type { Card as CardType } from '@/types'
 import { Card } from './Card'
 
 interface PlayAnimationProps {

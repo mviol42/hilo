@@ -1,4 +1,4 @@
-import type { Card as CardType } from '@hilo/shared'
+import type { Card as CardType } from '@/types'
 import { Card } from './Card'
 
 interface StackedCardsProps {
@@ -43,7 +43,7 @@ export function StackedCards({
             <div key={index} className="flex flex-col items-center gap-2">
               {!isPlayed ? (
                 <Card
-                  card={{ rank: '2', suit: 'hearts' }}
+                  card={{ id: -1, rank: '2', suit: 'hearts' }}
                   size={size}
                   faceDown
                   selectable={isMyTurn && !!onFaceDownClick}

@@ -1,10 +1,9 @@
-import { defineConfig } from 'vite'
+import { defineConfig } from 'vitest/config'
 import react from '@vitejs/plugin-react'
 import path from 'path'
 
 // https://vite.dev/config/
 export default defineConfig({
-  // @ts-expect-error - vite version mismatch between workspace root and frontend
   plugins: [react()],
   resolve: {
     alias: {
@@ -18,9 +17,8 @@ export default defineConfig({
         target: 'http://localhost:3000',
         changeOrigin: true,
       },
-      '/socket.io': {
-        target: 'http://localhost:3000',
-        changeOrigin: true,
+      '/ws': {
+        target: 'ws://localhost:3000',
         ws: true,
       },
     },

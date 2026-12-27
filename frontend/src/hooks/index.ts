@@ -1,1 +1,1 @@
-export { useSessionRejoin } from './useSessionRejoin'
+export { useRoomSession } from './useRoomSession'

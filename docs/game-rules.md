@@ -2,8 +2,19 @@
 
 Hi-Lo is a turn-based card-game. Each player is aiming to play all of their cards, before the other players can do so.
 
+## STARTING A GAME
+The first player in the room is the leader; everyone else marks themselves ready, and the leader starts the game.
+* Every player must be ready, including players who are offline (e.g. their phone is locked). Offline players who are ready are dealt in and can come back to their seat at any time.
+* While waiting in the lobby, the leader can remove any player from the room (for example someone who left and isn't coming back). Players can't be removed once a game has started.
+* If the leader is offline for more than a few minutes, the next connected player becomes the leader.
+
 ## SETUP
-The game is played with 1 standard, 52 card deck for every 4 people. For example, 2-4 players will use 1 deck, 5-8 players use 2 deck, 9-12 players use 3 decks, and so on; No jokers are used.
+The game is played with 1 standard, 52 card deck for every 4 people. For example, 2-4 players will use 1 deck, 5-8 players use 2 deck, 9-12 players use 3 decks; No jokers are used. A game has 2 to 12 players.
+
+Deck variants chosen by the leader:
+* **Standard**: as above.
+* **Quick**: each deck is halved (every other card), so there is less to draw; extra decks are added when needed so every player can still be dealt 9 cards.
+* **Mega explosion**: standard decks plus one extra 10 of each suit per deck.
 
 Each player is dealt 9 random cards.
 * 3 are FACEDOWN cards. These are separate, face-down and "hidden" (visible to no-one, not even the player).
@@ -11,6 +22,8 @@ Each player is dealt 9 random cards.
 Of the 6 remaining cards, the player chooses:
 * 3 cards to keep FACEUP (visible to all players)
 * 3 remaining cards, to be added to the player's hand (visible to just that player).
+
+All players choose their FACEUP cards at the same time; play starts once everyone has chosen.
 
 The rest of the cards are set aside in the DECK.
 
@@ -39,8 +52,8 @@ It is possible that no card may be played; in that case, the error `No Playable 
 ## PLAYER TURN
 
 ## FIRST TURN PLAY
-The player with the lowest non-special card goes first. In the case of ties, a random player with the lowest non-special card will go first.
-The selected player will play one or more of that lowest rank card.
+The player with the lowest non-special card **in their hand** goes first (FACEUP cards don't count). In the case of ties, a random player with the lowest non-special card will go first.
+The selected player must play one or more cards of that lowest rank from their hand. If nobody holds a non-special card in hand, a random player goes first and may play anything.
 
 After playing, the POST PLAY steps proceed.
 

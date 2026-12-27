@@ -5,7 +5,7 @@ import { LobbyPage } from '@/pages/LobbyPage'
 import { GamePage } from '@/pages/GamePage'
 import { ErrorPage } from '@/pages/ErrorPage'
 
-export const router = createBrowserRouter([
+export const routes = [
   {
     path: '/',
     element: <LandingPage />,
@@ -23,7 +23,9 @@ export const router = createBrowserRouter([
     path: '/game',
     element: <GamePage />,
   },
-])
+]
+
+export const router = createBrowserRouter(routes)
 
 export function Router() {
   return <RouterProvider router={router} />

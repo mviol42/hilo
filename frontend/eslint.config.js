@@ -20,4 +20,10 @@ export default defineConfig([
       globals: globals.browser,
     },
   },
+  {
+    // Context modules export a provider together with its hook (and the router
+    // its route table); that only affects hot reload granularity.
+    files: ['src/context/**/*.{ts,tsx}', 'src/router.tsx'],
+    rules: { 'react-refresh/only-export-components': 'off' },
+  },
 ])
