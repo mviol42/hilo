@@ -2,7 +2,7 @@ import { render, screen, act } from '@testing-library/react'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import '@testing-library/jest-dom'
 import { PlayAnimation } from './PlayAnimation'
-import type { Card } from '@hilo/shared'
+import type { Card } from '@/types'
 
 describe('PlayAnimation', () => {
   beforeEach(() => {
@@ -14,8 +14,8 @@ describe('PlayAnimation', () => {
   })
 
   const mockCards: Card[] = [
-    { rank: '5', suit: 'hearts' },
-    { rank: '5', suit: 'diamonds' },
+    { id: 3, rank: '5', suit: 'hearts' },
+    { id: 16, rank: '5', suit: 'diamonds' },
   ]
 
   it('renders with cards and player name', () => {
@@ -35,6 +35,22 @@ describe('PlayAnimation', () => {
     // Check for heart and diamond suits
     expect(screen.getByText('♥')).toBeInTheDocument()
     expect(screen.getByText('♦')).toBeInTheDocument()
+  })
+
+  it('finishes on time even when the page keeps re-rendering', () => {
+    // Regression: a new onComplete function on every render used to restart
+    // the timer, so busy games left the overlay up indefinitely.
+    const onComplete = vi.fn()
+    const view = render(
+      <PlayAnimation cards={mockCards} playerName="Alice" nextTurnMessage="Your turn!" onComplete={() => onComplete()} />,
+    )
+    for (let i = 0; i < 10; i++) {
+      act(() => vi.advanceTimersByTime(200))
+      view.rerender(
+        <PlayAnimation cards={mockCards} playerName="Alice" nextTurnMessage="Your turn!" onComplete={() => onComplete()} />,
+      )
+    }
+    expect(onComplete).toHaveBeenCalledTimes(1)
   })
 
   it('renders nothing when cards array is empty', () => {
@@ -241,7 +257,7 @@ describe('PlayAnimation', () => {
 
       render(
         <PlayAnimation
-          cards={[{ rank: '5', suit: 'hearts' }]}
+          cards={[{ id: 3, rank: '5', suit: 'hearts' }]}
           playerName="Alice"
           onComplete={onComplete}
         />
@@ -255,7 +271,7 @@ describe('PlayAnimation', () => {
 
       render(
         <PlayAnimation
-          cards={[{ rank: '6', suit: 'diamonds' }]}
+          cards={[{ id: 17, rank: '6', suit: 'diamonds' }]}
           playerName="Bob"
           onComplete={onComplete}
         />
@@ -269,7 +285,7 @@ describe('PlayAnimation', () => {
 
       render(
         <PlayAnimation
-          cards={[{ rank: '7', suit: 'clubs' }]}
+          cards={[{ id: 31, rank: '7', suit: 'clubs' }]}
           playerName="Charlie"
           onComplete={onComplete}
         />
@@ -283,7 +299,7 @@ describe('PlayAnimation', () => {
 
       render(
         <PlayAnimation
-          cards={[{ rank: '10', suit: 'spades' }]}
+          cards={[{ id: 47, rank: '10', suit: 'spades' }]}
           playerName="Bob"
           resultMessage="Pile blown up!"
           resultType="success"
@@ -300,7 +316,7 @@ describe('PlayAnimation', () => {
 
       render(
         <PlayAnimation
-          cards={[{ rank: '5', suit: 'hearts' }]}
+          cards={[{ id: 3, rank: '5', suit: 'hearts' }]}
           playerName="Alice"
           nextTurnMessage="Bob's turn"
           onComplete={onComplete}
@@ -316,7 +332,7 @@ describe('PlayAnimation', () => {
 
       render(
         <PlayAnimation
-          cards={[{ rank: '10', suit: 'clubs' }]}
+          cards={[{ id: 34, rank: '10', suit: 'clubs' }]}
           playerName="Bob"
           resultMessage="Go again!"
           resultType="success"
@@ -333,7 +349,7 @@ describe('PlayAnimation', () => {
 
       render(
         <PlayAnimation
-          cards={[{ rank: '7', suit: 'spades' }]}
+          cards={[{ id: 44, rank: '7', suit: 'spades' }]}
           playerName="Charlie"
           nextTurnMessage="Alice's turn"
           onComplete={onComplete}

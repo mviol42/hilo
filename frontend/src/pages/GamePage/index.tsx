@@ -1,63 +1,78 @@
 import { useEffect, useState } from 'react'
 import { useSearchParams, useNavigate } from 'react-router-dom'
-import type { Card as CardType } from '@hilo/shared'
-import { apiClient } from '@/services/api'
-import { usePlayer, useGame, useUI } from '@/context'
-import { useSessionRejoin } from '@/hooks'
-import { Card, Hand, StackedCards, PlayAnimation, Button, TurnIndicator, LoadingSpinner } from '@/components'
+import type { Card as CardType, Command } from '@/types'
+import { CommandError } from '@/services/connection'
+import { clearSession } from '@/services/sessions'
+import { useGame, useUI } from '@/context'
+import { useRoomSession } from '@/hooks'
+import {
+  Card,
+  Hand,
+  StackedCards,
+  PlayAnimation,
+  Button,
+  TurnIndicator,
+  RoomLoading,
+  RoomUnavailable,
+} from '@/components'
+
+const WINNING_PHRASES = [
+  'The final blow:',
+  'The winning card:',
+  'Victory was sealed by:',
+  'The card that ended it all:',
+  'The knockout punch:',
+  'This card sealed the deal:',
+  'The finishing move:',
+  'The card that made history:',
+  'The game-ender:',
+  'The coup de grâce:',
+  'This card clinched the win:',
+  'The death blow:',
+  'The card that brought the house down:',
+  'The nail in the coffin:',
+  'The winning strike:',
+  'This card closed the show:',
+]
 
 export function GamePage() {
   const navigate = useNavigate()
   const [searchParams] = useSearchParams()
-  const gameId = searchParams.get('id')
+  const roomId = searchParams.get('id')
 
-  const { playerId } = usePlayer()
-  const { gameState, selectedCards, showFaceUp, lastEvent, lastPlayedCards, pileBlownInfo, pilePickupInfo, dispatch: gameDispatch } = useGame()
+  const { status, error, playerId, lobby, game, send } = useRoomSession(roomId)
+  const {
+    gameState: contextGame,
+    selectedCards,
+    showFaceUp,
+    lastPlayedCards,
+    pileBlownInfo,
+    pilePickupInfo,
+    faceDownReveal,
+    dispatch: gameDispatch,
+  } = useGame()
   const { showToast, setIsLoading } = useUI()
 
-  // Use session rejoin hook to handle reconnection
-  const { isRejoining, rejoinError } = useSessionRejoin({ type: 'game' })
+  // Only trust the UI state if it belongs to this room's current game.
+  const gameState = contextGame && game && contextGame.id === game.id ? contextGame : null
 
   const [setupSelectedCards, setSetupSelectedCards] = useState<CardType[]>([])
   const [slideAnimation, setSlideAnimation] = useState<'top' | 'bottom' | null>(null)
   const [expandedOpponents, setExpandedOpponents] = useState<Set<string>>(new Set())
-  const [revealedCard, setRevealedCard] = useState<{
-    card: CardType
-    outcome: 'pile' | 'pickup'
-  } | null>(null)
+  const [winningCardPhrase] = useState(() => WINNING_PHRASES[Math.floor(Math.random() * WINNING_PHRASES.length)])
 
-  // Winning card phrase - randomly selected once on mount
-  const [winningCardPhrase] = useState(() => {
-    const phrases = [
-      'The final blow:',
-      'The winning card:',
-      'Victory was sealed by:',
-      'The card that ended it all:',
-      'The knockout punch:',
-      'This card sealed the deal:',
-      'The finishing move:',
-      'The card that made history:',
-      'The game-ender:',
-      'The coup de grâce:',
-      'This card clinched the win:',
-      'The death blow:',
-      'The card that brought the house down:',
-      'The nail in the coffin:',
-      'The winning strike:',
-      'This card closed the show:',
-    ]
-    return phrases[Math.floor(Math.random() * phrases.length)]
-  })
-
-
-  // Handle game events - clear events after processing
+  // Back to the lobby when the room is waiting and there is no finished game to show.
   useEffect(() => {
-    if (lastEvent.type === 'pile_blown') {
-      setTimeout(() => gameDispatch({ type: 'CLEAR_LAST_EVENT' }), 2000)
+    if (roomId && lobby?.status === 'waiting' && (!game || game.phase !== 'ended')) {
+      navigate(`/lobby?id=${roomId}`, { replace: true })
     }
-  }, [lastEvent, gameDispatch])
+  }, [roomId, lobby?.status, game, navigate])
 
-  // Auto-dismiss standalone pile blown animation
+  // A new game in the same room starts with a clean setup selection.
+  const gameId = gameState?.id
+  useEffect(() => setSetupSelectedCards([]), [gameId])
+
+  // Auto-dismiss animations that have no completion callback.
   useEffect(() => {
     if (pileBlownInfo && !lastPlayedCards) {
       const timer = setTimeout(() => gameDispatch({ type: 'CLEAR_PILE_BLOWN' }), 1000)
@@ -65,246 +80,133 @@ export function GamePage() {
     }
   }, [pileBlownInfo, lastPlayedCards, gameDispatch])
 
-  // SETUP PHASE: Select face-up cards
-  const handleSetupCardClick = (card: CardType) => {
-    const isSelected = setupSelectedCards.some(c => c.rank === card.rank && c.suit === card.suit)
+  useEffect(() => {
+    if (faceDownReveal) {
+      const timer = setTimeout(() => gameDispatch({ type: 'CLEAR_FACE_DOWN_REVEAL' }), 1200)
+      return () => clearTimeout(timer)
+    }
+  }, [faceDownReveal, gameDispatch])
 
-    if (isSelected) {
-      // Deselect card
-      setSetupSelectedCards(prev => prev.filter(c => !(c.rank === card.rank && c.suit === card.suit)))
+  const run = async (cmd: Command, failure: string): Promise<boolean> => {
+    try {
+      setIsLoading(true)
+      await send(cmd)
+      return true
+    } catch (e) {
+      showToast((e as CommandError).message || failure, 'error')
+      return false
+    } finally {
+      setIsLoading(false)
+    }
+  }
+
+  if (!roomId) {
+    return null
+  }
+  if (status === 'rejected' || status === 'closed') {
+    return <RoomUnavailable error={error} roomId={roomId} />
+  }
+  if (!gameState || !playerId) {
+    return <RoomLoading message="Connecting to game..." dark />
+  }
+
+  const isMyTurn = gameState.activePlayerId === playerId
+  const playableCards = isMyTurn ? gameState.playableCards || [] : []
+  const isPlayingFaceDown = gameState.myHand.length === 0 && gameState.myFaceUp.length === 0
+  const isPlayingFaceUp = gameState.myHand.length === 0 && gameState.myFaceUp.length > 0
+  const mustPickUp = isMyTurn && gameState.phase === 'playing' && !isPlayingFaceDown && playableCards.length === 0
+  const nameOf = (id: string) => gameState.playerNames[id] || 'Opponent'
+
+  // ---------------------------------------------------------------- handlers
+
+  const handleSetupCardClick = (card: CardType) => {
+    if (setupSelectedCards.some((c) => c.id === card.id)) {
+      setSetupSelectedCards((prev) => prev.filter((c) => c.id !== card.id))
     } else if (setupSelectedCards.length < 3) {
-      // Select card
-      setSetupSelectedCards(prev => [...prev, card])
+      setSetupSelectedCards((prev) => [...prev, card])
     }
   }
 
   const handleSetupConfirm = async () => {
-    if (!gameId || !playerId || setupSelectedCards.length !== 3) return
-
-    console.log('[GamePage] handleSetupConfirm - gameId:', gameId?.substring(0, 8), 'playerId:', playerId?.substring(0, 8))
-
-    try {
-      setIsLoading(true)
-      const response = await apiClient.selectFaceUp({
-        gameId,
-        playerId,
-        cards: setupSelectedCards,
-      })
-      gameDispatch({ type: 'SET_GAME_STATE', payload: response.gameState })
+    if (setupSelectedCards.length !== 3) return
+    const ok = await run({ type: 'selectFaceUp', cardIds: setupSelectedCards.map((c) => c.id) }, 'Failed to select face-up cards')
+    if (ok) {
       setSetupSelectedCards([])
       showToast('Face-up cards selected!', 'success')
-    } catch (error: any) {
-      console.error('[GamePage] Failed to select face-up cards:', error)
-      console.error('[GamePage] Error details:', {
-        status: error.response?.status,
-        message: error.response?.data?.message,
-        gameId: gameId?.substring(0, 8),
-        playerId: playerId?.substring(0, 8),
-      })
-      showToast(error.response?.data?.message || 'Failed to select face-up cards', 'error')
-    } finally {
-      setIsLoading(false)
     }
   }
 
-  // TURN PLAY: Play cards
-  const handlePlayCardClick = (card: CardType) => {
+  const handleCardClick = (card: CardType) => {
     gameDispatch({ type: 'TOGGLE_CARD_SELECTION', payload: card })
   }
 
-  const handleSubmitPlay = async () => {
-    if (!gameId || !playerId || selectedCards.length === 0) return
+  // Selected hand cards; face-up cards only count as a bonus when the whole hand is played.
+  const handIds = new Set(gameState.myHand.map((c) => c.id))
+  const selectedFromHand = selectedCards.filter((c) => handIds.has(c.id))
+  const playsWholeHand = gameState.myHand.length > 0 && selectedFromHand.length === gameState.myHand.length
+  const bonusCards =
+    isMyTurn && playsWholeHand
+      ? gameState.myFaceUp.filter((c) => c.rank === selectedFromHand[0].rank)
+      : []
+  const cardsToPlay = gameState.myHand.length > 0 && !playsWholeHand ? selectedFromHand : selectedCards
 
-    try {
-      setIsLoading(true)
-      const response = await apiClient.playCards({
-        gameId,
-        playerId,
-        cards: selectedCards,
-      })
-      gameDispatch({ type: 'SET_GAME_STATE', payload: response.gameState })
+  const handleSubmitPlay = async () => {
+    if (cardsToPlay.length === 0) return
+    if (await run({ type: 'play', cardIds: cardsToPlay.map((c) => c.id) }, 'Failed to play cards')) {
       gameDispatch({ type: 'CLEAR_SELECTION' })
-    } catch (error: any) {
-      console.error('Failed to play cards:', error)
-      const message = error.response?.data?.message || 'Failed to play cards'
-      showToast(message, 'error')
-    } finally {
-      setIsLoading(false)
     }
   }
 
   const handlePickUpPile = async () => {
-    if (!gameId || !playerId) return
-
-    try {
-      setIsLoading(true)
-      const response = await apiClient.pickUpPile({
-        gameId,
-        playerId,
-      })
-      gameDispatch({ type: 'SET_GAME_STATE', payload: response.gameState })
-    } catch (error: any) {
-      console.error('Failed to pick up pile:', error)
-      showToast('Failed to pick up pile', 'error')
-    } finally {
-      setIsLoading(false)
+    const faceUpCardIds = isPlayingFaceUp ? selectedCards.map((c) => c.id) : []
+    if (await run({ type: 'pickUp', faceUpCardIds }, 'Failed to pick up pile')) {
+      gameDispatch({ type: 'CLEAR_SELECTION' })
     }
   }
 
+  const handleFaceDownCardClick = (slot: number) => {
+    run({ type: 'playFaceDown', slot }, 'Failed to play card')
+  }
+
   const handleToggleFaceUp = () => {
-    // Set animation direction based on current state
-    // If currently showing face up, hand will slide in from bottom
-    // If currently showing hand, face up will slide in from top
     setSlideAnimation(showFaceUp ? 'bottom' : 'top')
     gameDispatch({ type: 'TOGGLE_FACE_UP' })
-
-    // Clear animation class after animation completes
     setTimeout(() => setSlideAnimation(null), 400)
   }
 
   const toggleOpponentExpand = (opponentId: string) => {
-    setExpandedOpponents(prev => {
-      const newSet = new Set(prev)
-      if (newSet.has(opponentId)) {
-        newSet.delete(opponentId)
-      } else {
-        newSet.add(opponentId)
-      }
-      return newSet
+    setExpandedOpponents((prev) => {
+      const next = new Set(prev)
+      if (next.has(opponentId)) next.delete(opponentId)
+      else next.add(opponentId)
+      return next
     })
   }
 
-  const handleFaceDownCardClick = async (index: number) => {
-    if (!gameId || !playerId) return
-
-    try {
-      setIsLoading(true)
-      const response = await apiClient.playCards({
-        gameId,
-        playerId,
-        cards: [],
-        faceDownIndex: index,
-      })
-
-      // Show the revealed card with animation
-      if (response.cardsPlayed && response.cardsPlayed.length > 0) {
-        const revealedCardData = response.cardsPlayed[0]
-
-        // Use server-provided pickedUpPile flag to determine outcome
-        setRevealedCard({
-          card: revealedCardData,
-          outcome: response.pickedUpPile ? 'pickup' : 'pile'
-        })
-
-        // Wait for reveal animation (0.4s) + display time (0.25s)
-        await new Promise(resolve => setTimeout(resolve, 650))
-        setRevealedCard(null)
-      }
-
-      // Update game state after animation
-      gameDispatch({ type: 'SET_GAME_STATE', payload: response.gameState })
-      // Prevent double animation - revealedCard already showed the play outcome
-      gameDispatch({ type: 'CLEAR_LAST_PLAYED' })
-      gameDispatch({ type: 'CLEAR_PILE_BLOWN' })
-    } catch (error: any) {
-      const message = error.response?.data?.message || 'Failed to play card'
-      showToast(message, 'error')
-      setRevealedCard(null)
-    } finally {
-      setIsLoading(false)
-    }
-  }
-
-  if (!gameId) {
-    return null
-  }
-
-  // Show loading state while rejoining session
-  if (isRejoining) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-gray-900 to-gray-800 p-4">
-        <div className="bg-gray-800 rounded-2xl shadow-2xl p-8 max-w-md w-full text-center">
-          <LoadingSpinner />
-          <p className="mt-4 text-gray-300">Reconnecting to game...</p>
-        </div>
-      </div>
-    )
-  }
-
-  // Show error state
-  if (rejoinError) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-gray-900 to-gray-800 p-4">
-        <div className="bg-gray-800 rounded-2xl shadow-2xl p-8 max-w-md w-full text-center">
-          <p className="text-red-400 text-lg font-medium mb-4">{rejoinError}</p>
-          <Button onClick={() => navigate('/')} variant="primary">
-            Return Home
-          </Button>
-        </div>
-      </div>
-    )
-  }
-
-  if (!gameState) {
-    console.log('[GamePage] Waiting for game state, gameId:', gameId)
-    return (
-      <div className="min-h-screen bg-gray-900 text-white flex items-center justify-center">
-        <div className="text-center">
-          <LoadingSpinner />
-          <h1 className="text-3xl font-bold mt-4 mb-4">Loading game...</h1>
-          <p className="text-sm text-gray-500">Game ID: {gameId.substring(0, 8)}...</p>
-        </div>
-      </div>
-    )
-  }
-
-  console.log('[GamePage] Rendering game state:', {
-    gameId,
-    phase: gameState.phase,
-    activePlayerId: gameState.activePlayerId,
-    isMyTurn: gameState.activePlayerId === playerId,
-  })
-
-  const isMyTurn = gameState.activePlayerId === playerId
-  const isSetupPhase = gameState.phase === 'setup'
-  const hasSelectedFaceUp = gameState.myFaceUp.length === 3
-  const isGameEnded = gameState.phase === 'ended'
-
-  // Handle Play Again
   const handlePlayAgain = async () => {
-    if (!gameId) return
-
-    try {
-      setIsLoading(true)
-      const response = await apiClient.playAgain({ gameId })
-
-      // Navigate to join page with the new lobby ID
-      // Note: Don't clear game state here - it triggers useSessionRejoin to re-run
-      // with the old game ID from the URL, causing stale state to be fetched.
-      // GameContext handles different game IDs by resetting version tracking.
-      navigate(`/join?id=${response.lobbyId}`)
-    } catch (error: any) {
-      console.error('Failed to create play again lobby:', error)
-      showToast(error.response?.data?.message || 'Failed to create new game', 'error')
-    } finally {
-      setIsLoading(false)
+    if (await run({ type: 'playAgain' }, 'Failed to start a new game')) {
+      navigate(`/lobby?id=${roomId}`)
     }
   }
 
-  // GAME ENDED
-  if (isGameEnded) {
-    const winningCard = gameState.lastAction?.cards?.[0]
+  const handleBackToMenu = async () => {
+    // Give up our seat (allowed once the game is over); the last one out
+    // closes the room.
+    await send({ type: 'leave' }).catch(() => {})
+    clearSession(roomId)
+    navigate('/')
+  }
 
+  // ---------------------------------------------------------------- game over
+
+  if (gameState.phase === 'ended') {
+    const winningCard = gameState.lastAction?.cards?.[0]
     return (
       <div className="min-h-screen bg-gradient-to-br from-gray-900 to-gray-800 text-white flex items-center justify-center">
         <div className="text-center">
-          <h1 className="text-5xl font-bold mb-4">
-            {gameState.winner === playerId ? '🎉 You Won!' : 'Game Over'}
-          </h1>
+          <h1 className="text-5xl font-bold mb-4">{gameState.winner === playerId ? '🎉 You Won!' : 'Game Over'}</h1>
           {gameState.winner && gameState.winner !== playerId && (
-            <p className="text-2xl text-gray-300 mb-4">
-              {gameState.winnerName || `Player ${gameState.winner.substring(0, 8)}`} won!
-            </p>
+            <p className="text-2xl text-gray-300 mb-4">{gameState.winnerName || 'Another player'} won!</p>
           )}
           {winningCard && (
             <div className="my-8">
@@ -320,10 +222,7 @@ export function GamePage() {
             <Button onClick={handlePlayAgain} variant="success" size="large">
               Play Again
             </Button>
-            <Button onClick={() => {
-              gameDispatch({ type: 'CLEAR_GAME_STATE' })
-              navigate('/')
-            }} variant="primary" size="large">
+            <Button onClick={handleBackToMenu} variant="primary" size="large">
               Back to Menu
             </Button>
           </div>
@@ -332,22 +231,21 @@ export function GamePage() {
     )
   }
 
-  // SETUP PHASE RENDER - Waiting for your turn to select faceup
-  if (isSetupPhase && !isMyTurn) {
-    return (
-      <div className="min-h-screen bg-gradient-to-br from-gray-900 to-gray-800 text-white flex items-center justify-center">
-        <div className="text-center">
-          <h1 className="text-3xl font-bold mb-4">Setup Phase</h1>
-          <p className="text-gray-300">Waiting for other players to select their face-up cards...</p>
-        </div>
-      </div>
-    )
-  }
+  // ---------------------------------------------------------------- setup
 
-  // SETUP PHASE RENDER - Your turn to select faceup
-  if (isSetupPhase && isMyTurn && !hasSelectedFaceUp) {
-    const availableCards = gameState.myHand
-    const canConfirm = setupSelectedCards.length === 3
+  if (gameState.phase === 'setup') {
+    if (gameState.myFaceUpChosen) {
+      const waitingOn = gameState.otherPlayers.filter((p) => !p.faceUpChosen).map((p) => p.name)
+      return (
+        <div className="min-h-screen bg-gradient-to-br from-gray-900 to-gray-800 text-white flex items-center justify-center">
+          <div className="text-center">
+            <h1 className="text-3xl font-bold mb-4">Setup Phase</h1>
+            <p className="text-gray-300">Waiting for other players to select their face-up cards...</p>
+            {waitingOn.length > 0 && <p className="text-gray-400 mt-2 text-sm">Still choosing: {waitingOn.join(', ')}</p>}
+          </div>
+        </div>
+      )
+    }
 
     return (
       <div className="min-h-screen bg-gradient-to-br from-gray-900 to-gray-800 text-white p-4">
@@ -357,7 +255,6 @@ export function GamePage() {
             <p className="text-gray-300">Select 3 cards for your face-up pile</p>
           </div>
 
-          {/* Card Slots */}
           <div className="flex justify-center gap-4 mb-8">
             {[0, 1, 2].map((index) => (
               <div
@@ -378,23 +275,21 @@ export function GamePage() {
             ))}
           </div>
 
-          {/* Confirm Button */}
           <div className="flex justify-center mb-8">
             <Button
               onClick={handleSetupConfirm}
               variant="primary"
               size="large"
-              disabled={!canConfirm}
+              disabled={setupSelectedCards.length !== 3}
             >
               Confirm Selection
             </Button>
           </div>
 
-          {/* Hand */}
           <Hand
-            cards={availableCards}
+            cards={gameState.myHand}
             selectedCards={setupSelectedCards}
-            playableCards={availableCards}
+            playableCards={gameState.myHand}
             onCardClick={handleSetupCardClick}
             title="Your Hand - Select any 3 cards"
             size="medium"
@@ -406,99 +301,61 @@ export function GamePage() {
     )
   }
 
-  // TURN PLAY PHASE RENDER
-  const playableCards = isMyTurn ? gameState.playableCards || [] : []
-  const isPlayingFaceDown = gameState.myHand.length === 0 && gameState.myFaceUp.length === 0
-  const isPlayingFaceUp = gameState.myHand.length === 0 && gameState.myFaceUp.length > 0
+  // ---------------------------------------------------------------- playing
+
+  const nextTurnMessage = isMyTurn ? 'Your turn!' : `${nameOf(gameState.activePlayerId)}'s turn`
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-gray-900 to-gray-800 text-white p-4">
-      {/* Revealed Card Animation (for face-down plays with outcome) */}
-      {revealedCard && (
+      {/* Our own face-down flip */}
+      {faceDownReveal && (
         <div className="fixed inset-0 flex flex-col items-center justify-center pointer-events-none z-50 bg-black/50">
           <div className="flex flex-col items-center gap-4">
-            <div className="text-2xl font-bold text-white mb-4">
-              You played:
-            </div>
+            <div className="text-2xl font-bold text-white mb-4">You played:</div>
             <div className="animate-card-reveal">
-              <Card card={revealedCard.card} size="large" />
+              <Card card={faceDownReveal.card} size="large" />
             </div>
-            <div className={`text-xl font-semibold mt-4 ${
-              revealedCard.outcome === 'pile' ? 'text-green-400' : 'text-orange-400'
-            }`}>
-              {revealedCard.outcome === 'pile' ? 'Added to pile!' : 'Pick up the pile!'}
+            <div
+              className={`text-xl font-semibold mt-4 ${
+                faceDownReveal.outcome === 'pile' ? 'text-green-400' : 'text-orange-400'
+              }`}
+            >
+              {faceDownReveal.outcome === 'pile' ? 'Added to pile!' : 'Pick up the pile!'}
             </div>
           </div>
         </div>
       )}
 
-      {/* Play Animation for pile pickup */}
-      {pilePickupInfo && (() => {
+      {!faceDownReveal && pilePickupInfo && (
+        <PlayAnimation
+          key={`pickup-${gameState.lastAction?.seq}`}
+          cards={pilePickupInfo.cards}
+          playerName={pilePickupInfo.playerName}
+          resultMessage={`${pilePickupInfo.playerId === playerId ? 'You' : pilePickupInfo.playerName} picked up ${pilePickupInfo.cardCount} cards`}
+          resultType="info"
+          nextTurnMessage={nextTurnMessage}
+          isPickup={true}
+          onComplete={() => gameDispatch({ type: 'CLEAR_PILE_PICKUP' })}
+        />
+      )}
 
-        const resultMessagePlayer = pilePickupInfo.playerId === playerId ? 'You' : `${pilePickupInfo.playerName}`
-        const resultMessage = `${resultMessagePlayer} picked up ${pilePickupInfo.cardCount} cards`
+      {!faceDownReveal && lastPlayedCards && lastPlayedCards.cards.length > 0 && (
+        <PlayAnimation
+          key={`play-${gameState.lastAction?.seq}`}
+          cards={lastPlayedCards.cards}
+          playerName={lastPlayedCards.playerName}
+          resultMessage={pileBlownInfo ? (pileBlownInfo.playerId === playerId ? 'Go again!' : 'Pile blown up!') : undefined}
+          resultType={pileBlownInfo ? 'success' : 'info'}
+          nextTurnMessage={pileBlownInfo ? undefined : nextTurnMessage}
+          isPickup={false}
+          onComplete={() => {
+            gameDispatch({ type: 'CLEAR_LAST_PLAYED' })
+            if (pileBlownInfo) gameDispatch({ type: 'CLEAR_PILE_BLOWN' })
+          }}
+        />
+      )}
 
-        // Determine whose turn is next
-        const nextTurnMessage = gameState.activePlayerId === playerId
-          ? 'Your turn!'
-          : `${gameState.playerNames[gameState.activePlayerId] || 'Opponent'}'s turn`
-
-        return (
-          <PlayAnimation
-            cards={pilePickupInfo.cards || []}
-            playerName={pilePickupInfo.playerName}
-            resultMessage={resultMessage}
-            resultType={'info'}
-            nextTurnMessage={nextTurnMessage}
-            isPickup={true}
-            onComplete={() => {
-              gameDispatch({ type: 'CLEAR_PILE_PICKUP' })
-            }}
-          />
-        )
-      })()}
-
-      {/* Play Animation (for regular plays - don't show if face-down reveal is showing) */}
-      {!revealedCard && lastPlayedCards && lastPlayedCards.cards.length > 0 && (() => {
-        // Determine result message and type
-        let resultMessage: string | undefined
-        let resultType: 'success' | 'warning' | 'info' = 'info'
-
-        if (pileBlownInfo) {
-          resultMessage = pileBlownInfo.playerId === playerId ? 'Go again!' : 'Pile blown up!'
-          resultType = 'success'
-        }
-
-        // Determine whose turn is next
-        let nextTurnMessage: string | undefined
-        if (!pileBlownInfo) {
-          // Only show next turn if pile wasn't blown (blower goes again)
-          const nextPlayerName = gameState.activePlayerId === playerId
-            ? 'Your turn!'
-            : `${gameState.playerNames[gameState.activePlayerId] || 'Opponent'}'s turn`
-          nextTurnMessage = nextPlayerName
-        }
-
-        return (
-          <PlayAnimation
-            cards={lastPlayedCards.cards}
-            playerName={lastPlayedCards.playerName}
-            resultMessage={resultMessage}
-            resultType={resultType}
-            nextTurnMessage={nextTurnMessage}
-            isPickup={false}
-            onComplete={() => {
-              gameDispatch({ type: 'CLEAR_LAST_PLAYED' })
-              if (pileBlownInfo) {
-                gameDispatch({ type: 'CLEAR_PILE_BLOWN' })
-              }
-            }}
-          />
-        )
-      })()}
-
-      {/* Standalone Pile Blown Animation (when we don't have the cards that caused it) */}
-      {!revealedCard && !lastPlayedCards && pileBlownInfo && (
+      {!faceDownReveal && !lastPlayedCards && pileBlownInfo && (
         <div className="fixed inset-0 flex flex-col items-center justify-center pointer-events-none z-50 bg-black/50">
           <div className="text-4xl font-bold text-green-400 animate-card-reveal">
             {pileBlownInfo.playerId === playerId ? 'Go again!' : 'Pile blown up!'}
@@ -507,19 +364,21 @@ export function GamePage() {
       )}
 
       <div className="max-w-6xl mx-auto space-y-4">
-        {/* Header */}
         <div className="text-center">
-          {gameState.turnOrder && (
-            <TurnIndicator
-              activePlayerId={gameState.activePlayerId}
-              turnOrder={gameState.turnOrder}
-              playerNames={gameState.playerNames}
-              currentPlayerId={playerId!}
-            />
+          <TurnIndicator
+            activePlayerId={gameState.activePlayerId}
+            turnOrder={gameState.turnOrder}
+            playerNames={gameState.playerNames}
+            currentPlayerId={playerId}
+          />
+          {isMyTurn && gameState.openingRank && (
+            <p className="text-sm text-yellow-300 mt-1">
+              Opening play: you must play your lowest card ({gameState.openingRank})
+            </p>
           )}
         </div>
 
-        {/* Pile Info */}
+        {/* Pile */}
         <div className="bg-gray-800/50 rounded-lg p-4">
           <div className="flex justify-between items-center">
             <div>
@@ -527,100 +386,99 @@ export function GamePage() {
               <p className="text-sm text-gray-400">Pile: {gameState.pile.length} cards</p>
             </div>
             <div className="flex gap-2">
-              {gameState.pile.slice(-3).map((card, index) => (
-                <Card key={index} card={card} size="small" />
+              {gameState.pile.slice(-3).map((card) => (
+                <Card key={card.id} card={card} size="small" />
               ))}
             </div>
           </div>
         </div>
 
-        {/* Other Players */}
+        {/* Other players */}
         <div className="bg-gray-800/50 rounded-lg p-4">
           <h2 className="text-lg font-semibold mb-2">Other Players</h2>
-          {Object.entries(gameState.otherPlayers).map(([pid, player]) => (
-            <div key={pid} className="mb-3">
+          {gameState.otherPlayers.map((player) => (
+            <div key={player.id} className="mb-3">
               <div
                 className="flex justify-between items-center cursor-pointer hover:bg-gray-700/50 rounded p-2 -mx-2"
-                onClick={() => toggleOpponentExpand(pid)}
+                onClick={() => toggleOpponentExpand(player.id)}
               >
                 <span className="text-gray-300 flex items-center gap-2">
                   {player.name}
-                  <span className={`text-xs transition-transform ${expandedOpponents.has(pid) ? 'rotate-180' : ''}`}>
+                  {!player.connected && <span className="text-xs text-orange-400">(offline)</span>}
+                  <span className={`text-xs transition-transform ${expandedOpponents.has(player.id) ? 'rotate-180' : ''}`}>
                     ▼
                   </span>
                 </span>
-                <div className="flex gap-2">
-                  <span className="text-sm text-gray-400">{player.handCount} cards in hand</span>
-                </div>
+                <span className="text-sm text-gray-400">{player.handCount} cards in hand</span>
               </div>
-
-              {expandedOpponents.has(pid) && (
+              {expandedOpponents.has(player.id) && (
                 <div className="mt-2 animate-slide-in-from-top">
-                  <StackedCards
-                    faceUpCards={player.faceUp}
-                    faceDownCount={player.faceDownCount}
-                    size="small"
-                  />
+                  <StackedCards faceUpCards={player.faceUp} faceDownCount={player.faceDownCount} size="small" />
                 </div>
               )}
             </div>
           ))}
         </div>
 
-        {/* Player's Hand - shown when toggle is off and has hand cards */}
+        {/* Hand */}
         {gameState.myHand.length > 0 && !showFaceUp && (
           <Hand
             cards={gameState.myHand}
             selectedCards={selectedCards}
             playableCards={playableCards}
-            onCardClick={isMyTurn ? handlePlayCardClick : undefined}
+            onCardClick={isMyTurn ? handleCardClick : undefined}
             title={`Your Hand - ${gameState.myHand.length} Card${gameState.myHand.length !== 1 ? 's' : ''}`}
-            headerAction={(gameState.myFaceUp.length > 0 || gameState.myFaceDownCount > 0) ? (
-              <button
-                onClick={handleToggleFaceUp}
-                className="text-sm text-gray-400 hover:text-white transition-colors"
-              >
-                Show piles ↑
-              </button>
-            ) : undefined}
+            headerAction={
+              gameState.myFaceUp.length > 0 || gameState.myFaceDownCount > 0 ? (
+                <button onClick={handleToggleFaceUp} className="text-sm text-gray-400 hover:text-white transition-colors">
+                  Show piles ↑
+                </button>
+              ) : undefined
+            }
             size="medium"
-            className={`bg-gray-800/50 rounded-lg p-4 ${
-              slideAnimation === 'bottom' ? 'animate-slide-in-from-bottom' : ''
-            }`}
+            className={`bg-gray-800/50 rounded-lg p-4 ${slideAnimation === 'bottom' ? 'animate-slide-in-from-bottom' : ''}`}
           />
         )}
 
-        {/* Player's Face-Up + Face-Down Stacked - shown when toggled or no hand cards */}
+        {/* Bonus play: emptying the hand lets you add matching face-up cards */}
+        {bonusCards.length > 0 && !showFaceUp && (
+          <Hand
+            cards={bonusCards}
+            selectedCards={selectedCards}
+            playableCards={bonusCards}
+            onCardClick={handleCardClick}
+            title="Bonus: add matching face-up cards"
+            size="medium"
+            className="bg-green-900/40 rounded-lg p-4"
+          />
+        )}
+
+        {/* Face-up and face-down piles */}
         {((gameState.myHand.length > 0 && showFaceUp) || isPlayingFaceUp) && (
-          <div className={`bg-gray-800/50 rounded-lg p-4 ${
-            slideAnimation === 'top' ? 'animate-slide-in-from-top' : ''
-          }`}>
+          <div className={`bg-gray-800/50 rounded-lg p-4 ${slideAnimation === 'top' ? 'animate-slide-in-from-top' : ''}`}>
             <div className="flex items-center justify-between mb-2">
               <h3 className="text-lg font-semibold text-white">
-                {isPlayingFaceUp
-                  ? `Your face up cards (play from these)`
-                  : `Your piles`}
+                {!isPlayingFaceUp
+                  ? 'Your piles'
+                  : mustPickUp
+                    ? 'No playable cards: choose face-up cards to take with the pile'
+                    : 'Your face up cards (play from these)'}
               </h3>
               {!isPlayingFaceUp && gameState.myHand.length > 0 && (
-                <button
-                  onClick={handleToggleFaceUp}
-                  className="text-sm text-gray-400 hover:text-white transition-colors"
-                >
+                <button onClick={handleToggleFaceUp} className="text-sm text-gray-400 hover:text-white transition-colors">
                   Show hand ↓
                 </button>
               )}
             </div>
             {isPlayingFaceUp ? (
-              // When playing from face-up, make them selectable
               <Hand
                 cards={gameState.myFaceUp}
                 selectedCards={selectedCards}
-                playableCards={playableCards}
-                onCardClick={isMyTurn ? handlePlayCardClick : undefined}
+                playableCards={mustPickUp ? gameState.myFaceUp : playableCards}
+                onCardClick={isMyTurn ? handleCardClick : undefined}
                 size="medium"
               />
             ) : (
-              // When just viewing, show stacked visualization
               <StackedCards
                 faceUpCards={gameState.myFaceUp}
                 faceDownCount={gameState.myFaceDownCount}
@@ -630,7 +488,6 @@ export function GamePage() {
           </div>
         )}
 
-        {/* Face-Down Cards - shown when playing from face-down (no hand, no face-up) */}
         {isPlayingFaceDown && gameState.myFaceDownCount > 0 && (
           <StackedCards
             faceUpCards={[]}
@@ -642,24 +499,21 @@ export function GamePage() {
           />
         )}
 
-        {/* Action Buttons - only show if not playing facedown cards */}
         {isMyTurn && !isPlayingFaceDown && (
           <div className="flex justify-center gap-4">
-            <Button
-              onClick={handleSubmitPlay}
-              variant="primary"
-              size="large"
-              disabled={selectedCards.length === 0 || (gameState.playableCards && gameState.playableCards.length === 0)}
-            >
-              Play Selected Cards
-            </Button>
-            {(gameState.playableCards && gameState.playableCards.length === 0) && (
+            {mustPickUp ? (
               <Button
-              onClick={handlePickUpPile}
-              variant="danger"
-            >
-              Pick Up Pile (No valid plays)
-            </Button>
+                onClick={handlePickUpPile}
+                variant="danger"
+                size="large"
+                disabled={isPlayingFaceUp && selectedCards.length === 0}
+              >
+                {isPlayingFaceUp ? 'Pick Up Pile + Selected' : 'Pick Up Pile (No valid plays)'}
+              </Button>
+            ) : (
+              <Button onClick={handleSubmitPlay} variant="primary" size="large" disabled={cardsToPlay.length === 0}>
+                Play Selected Cards
+              </Button>
             )}
           </div>
         )}

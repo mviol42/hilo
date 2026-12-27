@@ -1,18 +1,23 @@
 import type { ReactNode } from 'react'
 import { PlayerProvider } from './PlayerContext'
-import { LobbyProvider } from './LobbyContext'
+import { RoomProvider } from './RoomContext'
+import type { ConnectionFactory } from './RoomContext'
 import { GameProvider } from './GameContext'
 import { UIProvider } from './UIContext'
 
-export function AppProviders({ children }: { children: ReactNode }) {
+export function AppProviders({
+  children,
+  createConnection,
+}: {
+  children: ReactNode
+  createConnection?: ConnectionFactory
+}) {
   return (
     <PlayerProvider>
       <UIProvider>
-        <LobbyProvider>
-          <GameProvider>
-            {children}
-          </GameProvider>
-        </LobbyProvider>
+        <RoomProvider createConnection={createConnection}>
+          <GameProvider>{children}</GameProvider>
+        </RoomProvider>
       </UIProvider>
     </PlayerProvider>
   )
@@ -20,6 +25,6 @@ export function AppProviders({ children }: { children: ReactNode }) {
 
 // Re-export hooks
 export { usePlayer } from './PlayerContext'
-export { useLobby } from './LobbyContext'
+export { useRoom } from './RoomContext'
 export { useGame } from './GameContext'
 export { useUI } from './UIContext'

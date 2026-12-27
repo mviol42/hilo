@@ -1,12 +1,13 @@
 import { useEffect, useState } from 'react'
 import { useSearchParams, useNavigate } from 'react-router-dom'
-import { apiClient } from '@/services/api'
-import { socketManager } from '@/services/socket'
-import { usePlayer, useLobby, useUI, useGame } from '@/context'
-import { useSessionRejoin } from '@/hooks'
-import { Button, Input, PlayerList, LoadingSpinner } from '@/components'
+import { CommandError } from '@/services/connection'
+import { clearSession } from '@/services/sessions'
+import { usePlayer, useUI } from '@/context'
+import { useRoomSession } from '@/hooks'
+import { Button, Input, PlayerList, RoomLoading, RoomUnavailable } from '@/components'
 import { copyToClipboard, getLobbyShareLink } from '@/utils/url'
-import type { DeckStrategy } from '@hilo/shared';
+import { startCheck } from '@/utils/lobby'
+import type { DeckStrategy, Player } from '@/types'
 
 const DECK_STRATEGY_LABELS: Record<DeckStrategy, string> = {
   'standard': 'Standard',
@@ -19,190 +20,110 @@ export function LobbyPage() {
   const [searchParams] = useSearchParams()
   const lobbyId = searchParams.get('id')
 
-  const { playerId, playerName, setPlayerName } = usePlayer()
-  const { lobby, isLeader, dispatch: lobbyDispatch } = useLobby()
+  const { playerName, setPlayerName } = usePlayer()
   const { showToast, setIsLoading } = useUI()
-  const { dispatch: gameDispatch } = useGame()
+  const { status, error, playerId, lobby, send } = useRoomSession(lobbyId)
 
-  // Use session rejoin hook to handle reconnection
-  const { isRejoining, rejoinError } = useSessionRejoin({ type: 'lobby' })
-
+  const me = lobby?.players.find((p) => p.id === playerId)
   const [nameInput, setNameInput] = useState(playerName || '')
   const [deckStrategy, setDeckStrategy] = useState<DeckStrategy>('standard')
 
-  // Derive isReady from lobby state (syncs on refresh/rejoin)
-  const isReady = lobby?.players.find(p => p.id === playerId)?.isReady ?? false
+  const isReady = me?.isReady ?? false
+  const isLeader = (id: string | null) => !!id && lobby?.leaderId === id
 
-  // Set up WebSocket listener for game starting (only after rejoin completes)
+  // Show our name as the server knows it once connected.
+  const myServerName = me?.name
   useEffect(() => {
-    // Don't register listeners until rejoin is complete and socket is connected
-    if (isRejoining) return
+    if (myServerName) setNameInput(myServerName)
+  }, [myServerName])
 
-    const cleanup = socketManager.onLobbyGameStarting((data) => {
-      console.log('[LobbyPage] lobby:gameStarting event received:', {
-        gameId: data.gameId?.substring(0, 8),
-        lobbyId: lobbyId?.substring(0, 8),
-        playerId: playerId?.substring(0, 8),
-      })
-      // Navigate to game page when leader starts game
-      // Note: The initial game state should come via game:stateUpdate WebSocket event
-      navigate(`/game?id=${data.gameId}`)
-    })
+  // Everyone moves to the game screen when the game starts.
+  useEffect(() => {
+    if (lobbyId && lobby?.status === 'in_game') {
+      navigate(`/game?id=${lobbyId}`)
+    }
+  }, [lobbyId, lobby?.status, navigate])
 
-    return cleanup
-  }, [navigate, lobbyId, playerId, isRejoining])
+  const run = async (action: () => Promise<void>, failure: string) => {
+    try {
+      setIsLoading(true)
+      await action()
+    } catch (e) {
+      showToast((e as CommandError).message || failure, 'error')
+    } finally {
+      setIsLoading(false)
+    }
+  }
 
   const handleCopyLink = async () => {
     if (!lobbyId) return
-
-    const link = getLobbyShareLink(lobbyId)
-    const success = await copyToClipboard(link)
-
-    if (success) {
-      showToast('Link copied to clipboard!', 'success')
-    } else {
-      showToast('Failed to copy link', 'error')
-    }
+    const success = await copyToClipboard(getLobbyShareLink(lobbyId))
+    showToast(success ? 'Link copied to clipboard!' : 'Failed to copy link', success ? 'success' : 'error')
   }
 
   const handleCopyLobbyId = async () => {
     if (!lobbyId) return
-
     const success = await copyToClipboard(lobbyId)
-
-    if (success) {
-      showToast('Lobby ID copied to clipboard!', 'success')
-    } else {
-      showToast('Failed to copy lobby ID', 'error')
-    }
+    showToast(success ? 'Lobby ID copied to clipboard!' : 'Failed to copy lobby ID', success ? 'success' : 'error')
   }
 
   const handleUpdateName = async () => {
     const trimmedName = nameInput.trim()
-    if (trimmedName && trimmedName !== playerName) {
-      setPlayerName(trimmedName)
+    if (!trimmedName || trimmedName === me?.name) return
+    setPlayerName(trimmedName)
+    try {
+      await send({ type: 'setName', name: trimmedName })
       showToast('Name updated!', 'success')
+    } catch (e) {
+      showToast((e as CommandError).message, 'error')
     }
   }
 
-  const handleReady = async () => {
-    if (!lobbyId || !playerId) return
-
-    try {
-      setIsLoading(true)
-      const response = await apiClient.readyLobby({
-        lobbyId,
-        playerId,
-      })
-      // Update lobby context with response (isReady is derived from lobby state)
-      if (response.lobby) {
-        lobbyDispatch({ type: 'SET_LOBBY', payload: response.lobby })
-      }
+  const handleReady = () =>
+    run(async () => {
+      await send({ type: 'setReady', ready: true })
       showToast('You are ready!', 'success')
-    } catch (error: any) {
-      console.error('Failed to mark ready:', error)
-      const message = error.response?.data?.message
-      showToast(message || 'Failed to mark as ready', 'error')
-    } finally {
-      setIsLoading(false)
-    }
-  }
+    }, 'Failed to mark as ready')
 
-  const handleStartGame = async () => {
-    if (!lobbyId || !playerId) return
+  const handleStartGame = () => run(() => send({ type: 'start', deckStrategy }), 'Failed to start game')
 
-    console.log('[LobbyPage] handleStartGame - lobbyId:', lobbyId?.substring(0, 8), 'playerId:', playerId?.substring(0, 8))
-
-    try {
-      setIsLoading(true)
-      const response = await apiClient.startGame({
-        lobbyId,
-        playerId,
-        deckStrategy,
-      })
-
-      console.log('[LobbyPage] Game started successfully, gameState.id:', response.gameState.id?.substring(0, 20), 'navigating to:', `/game?id=${response.gameState.id}`)
-      console.log('[handleStartGame] New game state:', response.gameState.id, 'phase:', response.gameState.phase)
-
-      // Initialize game state from API response (for leader)
-      gameDispatch({ type: 'SET_GAME_STATE', payload: response.gameState })
-
-      // Game started successfully, navigate to game page
-      // IMPORTANT: Use gameState.id (not lobbyId) because gameId format is ${lobbyId}:game:${uuid}
-      navigate(`/game?id=${response.gameState.id}`)
-    } catch (error: any) {
-      console.error('[LobbyPage] Failed to start game:', error)
-
-      const message = error.response?.data?.message
-      if (message) {
-        showToast(message, 'error')
-      } else {
-        showToast('Failed to start game', 'error')
-      }
-    } finally {
-      setIsLoading(false)
-    }
+  const handleRemove = (player: Player) => {
+    if (!window.confirm(`Remove ${player.name} from the room?`)) return
+    run(async () => {
+      await send({ type: 'kick', playerId: player.id })
+      showToast(`${player.name} was removed`, 'info')
+    }, 'Failed to remove player')
   }
 
   const handleLeaveLobby = async () => {
-    if (!lobbyId || !playerId) return
-
+    if (!lobbyId) return
     try {
-      setIsLoading(true)
-      await apiClient.leaveLobby({
-        lobbyId,
-        playerId,
-      })
-
-      // Clear lobby state
-      lobbyDispatch({ type: 'CLEAR_LOBBY' })
-
-      // Navigate back to landing
-      navigate('/')
-    } catch (error: any) {
-      console.error('Failed to leave lobby:', error)
-      showToast('Failed to leave lobby', 'error')
-    } finally {
-      setIsLoading(false)
+      await send({ type: 'leave' })
+    } catch (e) {
+      // The server confirms a leave by closing our seat ("removed").
+      if ((e as CommandError).code !== 'removed') {
+        showToast((e as CommandError).message || 'Failed to leave lobby', 'error')
+        return
+      }
     }
+    clearSession(lobbyId)
+    navigate('/')
   }
 
   if (!lobbyId) {
     return null
   }
 
-  // Show loading state while rejoining session
-  if (isRejoining) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-purple-600 to-indigo-700 p-4">
-        <div className="bg-white rounded-2xl shadow-2xl p-8 max-w-md w-full text-center">
-          <LoadingSpinner />
-          <p className="mt-4 text-gray-600">Reconnecting to lobby...</p>
-        </div>
-      </div>
-    )
+  if (status === 'rejected' || status === 'closed') {
+    return <RoomUnavailable error={error} roomId={lobbyId} />
   }
 
-  // Show error state
-  if (rejoinError) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-purple-600 to-indigo-700 p-4">
-        <div className="bg-white rounded-2xl shadow-2xl p-8 max-w-md w-full text-center">
-          <p className="text-red-600 text-lg font-medium mb-4">{rejoinError}</p>
-          <Button onClick={() => navigate('/')} variant="primary">
-            Return Home
-          </Button>
-        </div>
-      </div>
-    )
+  if (!lobby) {
+    return <RoomLoading message="Connecting to lobby..." />
   }
 
-  // Check if all non-leader players are ready
-  const allPlayersReady = lobby?.players.every(
-    (p) => p.id === lobby.leaderId || p.isReady
-  ) || false
-
-  const canStartGame = isLeader(playerId) && (lobby?.players.length || 0) >= 2 && allPlayersReady
+  const start = startCheck(lobby)
+  const canStartGame = isLeader(playerId) && start.canStart
 
   return (
     <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-purple-600 to-indigo-700 p-4">
@@ -256,7 +177,8 @@ export function LobbyPage() {
               <PlayerList
                 players={lobby.players}
                 leaderId={lobby.leaderId}
-                currentPlayerId={playerId}
+                currentPlayerId={playerId ?? ''}
+                onRemove={isLeader(playerId) ? handleRemove : undefined}
               />
             )}
           </div>
@@ -295,12 +217,8 @@ export function LobbyPage() {
                 >
                   Begin Game
                 </Button>
-                {!canStartGame && (
-                  <p className="text-gray-600 text-sm text-center">
-                    {(lobby?.players.length || 0) < 2
-                      ? 'Waiting for at least 2 players...'
-                      : 'Waiting for all players to be ready...'}
-                  </p>
+                {start.reason && (
+                  <p className="text-gray-600 text-sm text-center">{start.reason}</p>
                 )}
               </>
             ) : (

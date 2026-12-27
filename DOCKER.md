@@ -1,161 +1,63 @@
-# Docker Setup for Hi-Lo Game
+# Docker Deployment
 
-This document explains how to set up and run the Hi-Lo game server using Docker.
+One container: the Rust `hilo-server` binary serving the built frontend, with its SQLite database
+on a mounted volume. No Redis.
 
-## Prerequisites
-
-### Docker
-You have Docker **28.2.2** installed.
-
-### Docker Compose
-Docker Compose is **not currently installed** on your system. You need to install it to use the `app.sh` script.
-
-#### Installation Options
-
-**Option 1: Docker Compose V2 (Recommended)**
-```bash
-# Ubuntu/Debian
-sudo apt update
-sudo apt install docker-compose-v2
-
-# Verify installation
-docker compose version
-```
-
-**Option 2: Standalone docker-compose**
-```bash
-# Download latest version
-sudo curl -L "https://github.com/docker/compose/releases/latest/download/docker-compose-$(uname -s)-$(uname -m)" -o /usr/local/bin/docker-compose
-
-# Make executable
-sudo chmod +x /usr/local/bin/docker-compose
-
-# Verify installation
-docker-compose --version
-```
-
-**Option 3: Using pip**
-```bash
-pip install docker-compose
-```
-
-## Quick Start
-
-Once Docker Compose is installed:
+## Quick start
 
 ```bash
-# Start the application
-./app.sh up
-
-# View logs
-./app.sh logs
-
-# Stop the application
-./app.sh down
+./app.sh up        # build the image and start it on http://localhost:3000
+./app.sh logs      # follow logs
+./app.sh down      # stop
 ```
+
+## Publishing
+
+```bash
+docker login
+./app.sh push      # builds linux/amd64, tags :latest and :<server crate version>, pushes
+```
+
+Then on the host: `docker compose pull && docker compose up -d`.
 
 ## Configuration
 
-### Environment Variables
+`app.sh` / `docker-compose.yml`:
 
-- `REDIS_DATA_PATH` - Path for Redis persistent data (default: `/var/usr/hilo`)
-- `REDIS_PORT` - Redis port number (default: `6380`)
+- `HILO_DATA_PATH`: host directory for `hilo.db` (default `/var/usr/hilo`, mounted at `/data`).
+  The container runs as uid 1001, which must be able to write it; `./app.sh up` sets that up.
+- `HILO_PORT`: host port (default `3000`).
+- `RUST_LOG`: log filter (default `hilo_server=info,tower_http=warn`).
+- `DOCKER_USER`: Docker Hub account for the image name (auto-detected from `docker info`).
 
-### Custom Configuration Example
+The server's own settings (grace periods, retention, keepalive) are listed in the README and can be
+added under `environment:` in `docker-compose.yml`.
 
-```bash
-# Use custom Redis port and data path
-REDIS_PORT=6500 REDIS_DATA_PATH=/custom/path ./app.sh up
-```
-
-## Available Commands
+## Commands
 
 | Command | Description |
 |---------|-------------|
-| `./app.sh up` | Build and start all containers |
-| `./app.sh down` | Stop and remove containers |
-| `./app.sh restart` | Restart containers |
-| `./app.sh rebuild` | Rebuild and recreate containers |
-| `./app.sh logs [service]` | View logs (optional: specify `app` or `redis`) |
-| `./app.sh status` | Show container status |
-| `./app.sh exec <service> <cmd>` | Execute command in container |
-| `./app.sh shell [service]` | Open shell in container |
-| `./app.sh clean` | Remove everything (containers, volumes, images) |
+| `./app.sh up` | Build and start (default) |
+| `./app.sh down` | Stop and remove the container |
+| `./app.sh restart` | Restart |
+| `./app.sh rebuild` | Rebuild and recreate |
+| `./app.sh logs` | Follow logs |
+| `./app.sh status` | Container status |
+| `./app.sh shell` | Shell in the container |
+| `./app.sh push` | Build, tag and push to Docker Hub |
+| `./app.sh clean` | Remove container and images |
 
-## Services
+## Health check
 
-### Application (app)
-- **Port:** 3000
-- **Health Check:** http://localhost:3000/health
-- **Contains:** Node.js backend + React frontend
+The image's `HEALTHCHECK` runs `hilo-server healthcheck`, which requests `/health`; that endpoint
+also checks the database.
 
-### Redis (redis)
-- **Port:** 6380 (non-default)
-- **Data Persistence:** Mounted to host filesystem
-- **Configuration:** AOF (Append-Only File) enabled
+## Upgrading from the Node/Redis version
 
-## Health Checks
+The Rust server doesn't read the old Redis data. Rooms and games in progress at the time of the
+switch are lost; that's expected. The old `redis` container and its data can be removed.
 
-Both services have health checks configured:
+## Backups
 
-- **Redis:** Checks connectivity with `redis-cli ping`
-- **Application:** Checks HTTP endpoint and Redis connectivity at `/health`
-
-The application will only start after Redis is healthy.
-
-## Troubleshooting
-
-### Docker Compose not found
-```bash
-# Check if installed
-docker compose version
-# or
-docker-compose --version
-
-# If not, install using one of the methods above
-```
-
-### Permission denied on Redis data directory
-```bash
-# The script automatically creates the directory, but if you have issues:
-sudo mkdir -p /var/usr/hilo
-sudo chmod 777 /var/usr/hilo
-```
-
-### Container fails health check
-```bash
-# Check container logs
-./app.sh logs app
-./app.sh logs redis
-
-# Check health status
-./app.sh status
-
-# Manually test health endpoint
-curl http://localhost:3000/health
-```
-
-### Reset everything
-```bash
-# Remove all containers, volumes, and images
-./app.sh clean
-
-# Then start fresh
-./app.sh up
-```
-
-## Architecture
-
-The setup uses a multi-stage Docker build:
-
-1. **Builder Stage:** Compiles TypeScript code for shared, backend, and frontend
-2. **Production Stage:** Creates minimal runtime image with only compiled code and production dependencies
-
-This results in a smaller, more secure production image.
-
-## Network
-
-Containers communicate via a dedicated bridge network (`hilo-network`). This allows:
-- Application to connect to Redis using hostname `redis`
-- Isolation from other Docker containers
-- Easy service discovery
+Rooms are short-lived, but if wanted: `sqlite3 /var/usr/hilo/hilo.db ".backup hilo-backup.db"`
+works while the server is running (WAL mode).

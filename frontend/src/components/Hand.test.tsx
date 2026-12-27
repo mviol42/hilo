@@ -3,14 +3,14 @@ import userEvent from '@testing-library/user-event'
 import { describe, it, expect, vi } from 'vitest'
 import '@testing-library/jest-dom'
 import { Hand } from './Hand'
-import type { Card } from '@hilo/shared'
+import type { Card } from '@/types'
 
 describe('Hand', () => {
   const mockCards: Card[] = [
-    { rank: '2', suit: 'hearts' },
-    { rank: '5', suit: 'diamonds' },
-    { rank: 'A', suit: 'spades' },
-    { rank: '7', suit: 'clubs' },
+    { id: 0, rank: '2', suit: 'hearts' },
+    { id: 16, rank: '5', suit: 'diamonds' },
+    { id: 51, rank: 'A', suit: 'spades' },
+    { id: 31, rank: '7', suit: 'clubs' },
   ]
 
   it('renders all cards', () => {
@@ -51,11 +51,11 @@ describe('Hand', () => {
     )
 
     await user.click(screen.getByText('2').closest('div')!)
-    expect(handleClick).toHaveBeenCalledWith({ rank: '2', suit: 'hearts' })
+    expect(handleClick).toHaveBeenCalledWith({ id: 0, rank: '2', suit: 'hearts' })
   })
 
   it('highlights selected cards', () => {
-    const selectedCards: Card[] = [{ rank: '5', suit: 'diamonds' }]
+    const selectedCards: Card[] = [{ id: 16, rank: '5', suit: 'diamonds' }]
     const { container } = render(
       <Hand cards={mockCards} selectedCards={selectedCards} />
     )
@@ -65,7 +65,7 @@ describe('Hand', () => {
   })
 
   it('highlights playable cards', () => {
-    const playableCards: Card[] = [{ rank: 'A', suit: 'spades' }]
+    const playableCards: Card[] = [{ id: 51, rank: 'A', suit: 'spades' }]
     const { container } = render(
       <Hand cards={mockCards} playableCards={playableCards} onCardClick={() => {}} />
     )
@@ -76,7 +76,7 @@ describe('Hand', () => {
 
   it('restricts selection to same rank by default', () => {
     const handleClick = vi.fn()
-    const selectedCards: Card[] = [{ rank: '2', suit: 'hearts' }]
+    const selectedCards: Card[] = [{ id: 0, rank: '2', suit: 'hearts' }]
 
     const { container } = render(
       <Hand
@@ -95,7 +95,7 @@ describe('Hand', () => {
   it('allows mixed ranks when allowMixedRanks is true', async () => {
     const user = userEvent.setup()
     const handleClick = vi.fn()
-    const selectedCards: Card[] = [{ rank: '2', suit: 'hearts' }]
+    const selectedCards: Card[] = [{ id: 0, rank: '2', suit: 'hearts' }]
 
     render(
       <Hand
@@ -109,7 +109,7 @@ describe('Hand', () => {
 
     // Should be able to click different rank
     await user.click(screen.getByText('5').closest('div')!)
-    expect(handleClick).toHaveBeenCalledWith({ rank: '5', suit: 'diamonds' })
+    expect(handleClick).toHaveBeenCalledWith({ id: 16, rank: '5', suit: 'diamonds' })
   })
 
   it('renders with custom size', () => {

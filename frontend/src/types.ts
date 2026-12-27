@@ -1,0 +1,25 @@
+// Wire types generated from the Rust protocol crate (crates/protocol).
+// Regenerate with: cargo test -p hilo-protocol
+export type { BlowUpReason } from './generated/BlowUpReason'
+export type { Card } from './generated/Card'
+export type { ClientMessage } from './generated/ClientMessage'
+export type { Command } from './generated/Command'
+export type { CreateRoomResponse } from './generated/CreateRoomResponse'
+export type { DeckStrategy } from './generated/DeckStrategy'
+export type { ErrorBody } from './generated/ErrorBody'
+export type { JoinRoomRequest } from './generated/JoinRoomRequest'
+export type { JoinRoomResponse } from './generated/JoinRoomResponse'
+export type { LastAction } from './generated/LastAction'
+export type { LastActionType } from './generated/LastActionType'
+export type { LobbyState } from './generated/LobbyState'
+export type { OtherPlayerView } from './generated/OtherPlayerView'
+export type { Phase } from './generated/Phase'
+export type { Player } from './generated/Player'
+export type { PlayerView } from './generated/PlayerView'
+export type { Rank } from './generated/Rank'
+export type { RoomStatus } from './generated/RoomStatus'
+export type { RoomStatusResponse } from './generated/RoomStatusResponse'
+export type { ServerMessage } from './generated/ServerMessage'
+export type { Suit } from './generated/Suit'
+
+export type PlayerId = string

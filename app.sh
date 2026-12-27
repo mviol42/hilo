@@ -13,8 +13,8 @@ BLUE='\033[0;34m'
 NC='\033[0m' # No Color
 
 # Default configuration
-export REDIS_DATA_PATH="${REDIS_DATA_PATH:-/var/usr/hilo}"
-export REDIS_PORT="${REDIS_PORT:-6380}"
+export HILO_DATA_PATH="${HILO_DATA_PATH:-/var/usr/hilo}"
+export HILO_PORT="${HILO_PORT:-3000}"
 
 # Auto-detect Docker Hub username if not set
 if [ -z "$DOCKER_USER" ]; then
@@ -55,9 +55,10 @@ case "$COMMAND" in
     print_banner
     check_docker_compose
 
-    echo -e "${YELLOW}Creating Redis data directory...${NC}"
-    sudo mkdir -p "$REDIS_DATA_PATH"
-    sudo chmod 777 "$REDIS_DATA_PATH"
+    echo -e "${YELLOW}Creating data directory...${NC}"
+    sudo mkdir -p "$HILO_DATA_PATH"
+    # The container runs as uid 1001
+    sudo chown 1001 "$HILO_DATA_PATH"
 
     echo -e "${YELLOW}Building and starting containers...${NC}"
     $COMPOSE_CMD up -d --build
@@ -66,10 +67,9 @@ case "$COMMAND" in
     echo -e "${GREEN}╔════════════════════════════════════════╗${NC}"
     echo -e "${GREEN}║${NC}  Deployment Complete!                ${GREEN}║${NC}"
     echo -e "${GREEN}╚════════════════════════════════════════╝${NC}"
-    echo -e "${BLUE}Application:${NC}   http://localhost:3000"
-    echo -e "${BLUE}Health Check:${NC}  http://localhost:3000/health"
-    echo -e "${BLUE}Redis Port:${NC}    ${REDIS_PORT}"
-    echo -e "${BLUE}Redis Data:${NC}    ${REDIS_DATA_PATH}"
+    echo -e "${BLUE}Application:${NC}   http://localhost:${HILO_PORT}"
+    echo -e "${BLUE}Health Check:${NC}  http://localhost:${HILO_PORT}/health"
+    echo -e "${BLUE}Data (SQLite):${NC} ${HILO_DATA_PATH}"
     echo ""
     ;;
 
@@ -146,8 +146,8 @@ case "$COMMAND" in
       exit 1
     fi
 
-    # Get version from package.json
-    VERSION=$(grep '"version"' package.json | head -1 | awk -F: '{print $2}' | sed 's/[", ]//g')
+    # Version from the server crate
+    VERSION=$(grep '^version' crates/server/Cargo.toml | head -1 | sed 's/.*"\(.*\)".*/\1/')
 
     IMAGE_NAME="hilo-app"
     LATEST_TAG="${DOCKER_USER}/${IMAGE_NAME}:latest"
@@ -192,7 +192,7 @@ case "$COMMAND" in
     echo "  down, stop   - Stop and remove containers"
     echo "  restart      - Restart all containers"
     echo "  rebuild      - Rebuild and recreate containers"
-    echo "  logs [svc]   - Show logs (optionally for specific service: app/redis)"
+    echo "  logs [svc]   - Show logs (optionally for a specific service)"
     echo "  status, ps   - Show container status"
     echo "  exec <svc>   - Execute command in service (e.g., exec app ls)"
     echo "  shell [svc]  - Open shell in service (default: app)"
@@ -202,16 +202,16 @@ case "$COMMAND" in
     echo "  help         - Show this help message"
     echo ""
     echo "Environment variables:"
-    echo "  REDIS_DATA_PATH - Path for Redis data (default: /var/usr/hilo)"
-    echo "  REDIS_PORT      - Redis port number (default: 6380)"
+    echo "  HILO_DATA_PATH  - Host directory for the SQLite database (default: /var/usr/hilo)"
+    echo "  HILO_PORT       - Host port (default: 3000)"
+    echo "  RUST_LOG        - Log filter (default: hilo_server=info,tower_http=warn)"
     echo ""
     echo "Examples:"
     echo "  $0 up                    # Start the application"
     echo "  $0 logs app              # Follow application logs"
-    echo "  $0 exec app npm test     # Run tests in app container"
-    echo "  $0 shell redis           # Open shell in Redis container"
+    echo "  $0 shell                 # Open shell in the app container"
     echo "  $0 push                  # Build and push to Docker Hub"
-    echo "  REDIS_PORT=6500 $0 up    # Start with custom Redis port"
+    echo "  HILO_PORT=8080 $0 up     # Serve on port 8080"
     echo ""
     ;;
 

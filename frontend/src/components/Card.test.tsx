@@ -5,7 +5,7 @@ import '@testing-library/jest-dom'
 import { Card } from './Card'
 
 describe('Card', () => {
-  const mockCard = { rank: 'A' as const, suit: 'hearts' as const }
+  const mockCard = { id: 1, rank: 'A' as const, suit: 'hearts' as const }
 
   it('renders card rank and suit', () => {
     render(<Card card={mockCard} />)
@@ -77,10 +77,10 @@ describe('Card', () => {
 
   it('renders red suits in red color', () => {
     const { container: heartsContainer } = render(
-      <Card card={{ rank: 'K', suit: 'hearts' }} />
+      <Card card={{ id: 11, rank: 'K', suit: 'hearts' }} />
     )
     const { container: diamondsContainer } = render(
-      <Card card={{ rank: 'Q', suit: 'diamonds' }} />
+      <Card card={{ id: 23, rank: 'Q', suit: 'diamonds' }} />
     )
 
     expect(heartsContainer.querySelector('.text-red-600')).toBeInTheDocument()
@@ -89,10 +89,10 @@ describe('Card', () => {
 
   it('renders black suits in black color', () => {
     const { container: clubsContainer } = render(
-      <Card card={{ rank: 'J', suit: 'clubs' }} />
+      <Card card={{ id: 35, rank: 'J', suit: 'clubs' }} />
     )
     const { container: spadesContainer } = render(
-      <Card card={{ rank: '10', suit: 'spades' }} />
+      <Card card={{ id: 47, rank: '10', suit: 'spades' }} />
     )
 
     expect(clubsContainer.querySelector('.text-gray-900')).toBeInTheDocument()
@@ -100,10 +100,10 @@ describe('Card', () => {
   })
 
   it('displays correct suit symbols', () => {
-    render(<Card card={{ rank: '2', suit: 'hearts' }} />)
-    render(<Card card={{ rank: '3', suit: 'diamonds' }} />)
-    render(<Card card={{ rank: '4', suit: 'clubs' }} />)
-    render(<Card card={{ rank: '5', suit: 'spades' }} />)
+    render(<Card card={{ id: 0, rank: '2', suit: 'hearts' }} />)
+    render(<Card card={{ id: 14, rank: '3', suit: 'diamonds' }} />)
+    render(<Card card={{ id: 28, rank: '4', suit: 'clubs' }} />)
+    render(<Card card={{ id: 42, rank: '5', suit: 'spades' }} />)
 
     expect(screen.getByText('♥')).toBeInTheDocument()
     expect(screen.getByText('♦')).toBeInTheDocument()

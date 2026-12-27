@@ -1,4 +1,4 @@
-import type { Card as CardType } from '@hilo/shared'
+import type { Card as CardType } from '@/types'
 
 interface CardProps {
   card: CardType
@@ -68,7 +68,7 @@ export function Card({
     .join(' ')
 
   return (
-    <div className={className} onClick={selectable ? onClick : undefined}>
+    <div className={className} data-card-id={faceDown ? undefined : card.id} onClick={selectable ? onClick : undefined}>
       {faceDown ? (
         <div className="w-4/5 h-4/5 bg-blue-500 rounded" style={{
           backgroundImage: 'repeating-linear-gradient(45deg, #3b82f6, #3b82f6 10px, #1e40af 10px, #1e40af 20px)',

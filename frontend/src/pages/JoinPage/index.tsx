@@ -1,8 +1,9 @@
 import { useState, useEffect } from 'react'
 import { useSearchParams, useNavigate } from 'react-router-dom'
-import { apiClient } from '@/services/api'
-import { socketManager } from '@/services/socket'
-import { usePlayer, useUI, useLobby } from '@/context'
+import { apiClient, ApiError } from '@/services/api'
+import { getSession } from '@/services/sessions'
+import { ROOM_CLOSED_MESSAGE } from '@/hooks/useRoomSession'
+import { usePlayer, useUI } from '@/context'
 import { Button, Input } from '@/components'
 
 export function JoinPage() {
@@ -10,19 +11,45 @@ export function JoinPage() {
   const [searchParams] = useSearchParams()
   const lobbyId = searchParams.get('id')
 
-  const { playerId, playerName, setPlayerName } = usePlayer()
+  const { playerName, setPlayerName } = usePlayer()
   const { showToast, setIsLoading } = useUI()
-  const { dispatch: lobbyDispatch } = useLobby()
 
   const [nameInput, setNameInput] = useState(playerName || '')
   const [joinError, setJoinError] = useState<string | null>(null)
 
-  // Redirect to landing if no lobby ID
   useEffect(() => {
     if (!lobbyId) {
       navigate('/')
+      return
     }
-  }, [lobbyId, navigate])
+    if (getSession(lobbyId)) {
+      // Already have a seat in this room (e.g. reopened the invite link).
+      navigate(`/lobby?id=${lobbyId}`, { replace: true })
+      return
+    }
+    // Say up front if the room is gone or can't be joined, instead of after
+    // the player has typed their name.
+    let cancelled = false
+    apiClient
+      .getRoomStatus(lobbyId)
+      .then((room) => {
+        if (cancelled) return
+        if (!room.exists) {
+          showToast(ROOM_CLOSED_MESSAGE, 'info')
+          navigate('/', { replace: true })
+        } else if (room.status === 'in_game') {
+          setJoinError('This game has already started. You can join when they start the next one.')
+        } else if (!room.joinable) {
+          setJoinError('This lobby is full.')
+        }
+      })
+      .catch(() => {
+        // Offline or server error: let the Join button report it.
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [lobbyId, navigate, showToast])
 
   const handleJoinLobby = async () => {
     if (!lobbyId) return
@@ -30,50 +57,21 @@ export function JoinPage() {
     try {
       setIsLoading(true)
       setJoinError(null)
-
-      // Save player name if provided
       if (nameInput.trim()) {
         setPlayerName(nameInput.trim())
       }
-
-      // Join lobby via API
-      const joinResponse = await apiClient.joinLobby({
-        lobbyId: lobbyId.trim(),
-        playerId,
-        playerName: nameInput.trim() || undefined,
-      })
-
-      // Update lobby context
-      lobbyDispatch({ type: 'SET_LOBBY', payload: joinResponse.lobby })
-
-      // Connect to WebSocket room
-      socketManager.connect()
-      socketManager.joinSession(playerId, lobbyId.trim())
-
-      // Navigate to lobby page
+      await apiClient.joinRoom(lobbyId.trim(), nameInput.trim())
       navigate(`/lobby?id=${lobbyId.trim()}`)
       showToast('Joined lobby successfully!', 'success')
-    } catch (error: any) {
-      console.error('Failed to join lobby:', error)
-
-      const status = error.response?.status
-      const message = error.response?.data?.message
-
-      if (status === 404) {
+    } catch (error) {
+      const e = error as ApiError
+      if (e.status === 404) {
         setJoinError('This lobby no longer exists.')
-      } else if (status === 409) {
-        // Check if it's specifically about the game starting
-        if (message?.includes('already in game')) {
-          setJoinError('This game has already started. You cannot join an in-progress game.')
-        } else if (message?.includes('Player ID already exists')) {
-          // Player is already in the lobby, just redirect them
-          navigate(`/lobby?id=${lobbyId?.trim()}`)
-          return
-        } else {
-          setJoinError(message || 'Cannot join this lobby right now.')
-        }
-      } else if (!error.response) {
-        // Network error - no response received
+      } else if (e.code === 'game_in_progress') {
+        setJoinError('This game has already started. You cannot join an in-progress game.')
+      } else if (e.code === 'room_full') {
+        setJoinError('This lobby is full.')
+      } else if (e.status === null) {
         setJoinError('Unable to connect to server. Please check your internet connection.')
       } else {
         setJoinError('Failed to join lobby. Please try again.')

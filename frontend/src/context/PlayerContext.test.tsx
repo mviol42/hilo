@@ -10,51 +10,14 @@ describe('PlayerContext', () => {
   })
 
   function TestComponent() {
-    const { playerId, playerName, setPlayerName } = usePlayer()
+    const { playerName, setPlayerName } = usePlayer()
     return (
       <div>
-        <p data-testid="player-id">{playerId}</p>
         <p data-testid="player-name">{playerName || 'No name'}</p>
         <button onClick={() => setPlayerName('Alice')}>Set Name</button>
       </div>
     )
   }
-
-  it('provides player ID on mount', () => {
-    render(
-      <PlayerProvider>
-        <TestComponent />
-      </PlayerProvider>
-    )
-
-    const playerId = screen.getByTestId('player-id').textContent
-    expect(playerId).toBeTruthy()
-    expect(playerId).toHaveLength(36) // UUID length
-  })
-
-  it('persists player ID in localStorage', () => {
-    render(
-      <PlayerProvider>
-        <TestComponent />
-      </PlayerProvider>
-    )
-
-    const playerId = screen.getByTestId('player-id').textContent
-    expect(localStorage.getItem('hilo:playerId')).toBe(playerId)
-  })
-
-  it('reuses existing player ID from localStorage', () => {
-    const existingId = 'existing-player-id'
-    localStorage.setItem('hilo:playerId', existingId)
-
-    render(
-      <PlayerProvider>
-        <TestComponent />
-      </PlayerProvider>
-    )
-
-    expect(screen.getByTestId('player-id')).toHaveTextContent(existingId)
-  })
 
   it('updates player name', async () => {
     const user = userEvent.setup()

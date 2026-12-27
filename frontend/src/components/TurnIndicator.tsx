@@ -1,4 +1,4 @@
-import type { PlayerId } from '@hilo/shared'
+import type { PlayerId } from '@/types'
 
 interface TurnIndicatorProps {
   activePlayerId: PlayerId

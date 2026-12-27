@@ -88,3 +88,9 @@ temp/
 *.test
 go.work
 go.work.sum
+
+# Rust
+/target/
+
+# Local SQLite database
+/data/

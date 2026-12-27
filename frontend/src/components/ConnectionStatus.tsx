@@ -1,66 +1,25 @@
-import { useState, useEffect } from 'react'
-import { socketManager } from '@/services/socket'
-import type { ConnectionInfo } from '@/services/socket'
+import { useRoom } from '@/context'
 
+/** Banner shown while the room connection is down and being retried. */
 export function ConnectionStatus() {
-  const [connectionInfo, setConnectionInfo] = useState<ConnectionInfo>(
-    socketManager.getConnectionInfo()
-  )
+  const { connection, state } = useRoom()
 
-  useEffect(() => {
-    const cleanup = socketManager.onConnectionStateChange((info) => {
-      setConnectionInfo(info)
-    })
-    return cleanup
-  }, [])
-
-  // Only show when not connected
-  if (connectionInfo.state === 'connected' || connectionInfo.state === 'disconnected') {
-    // Don't show anything when connected or initially disconnected (before first connection)
-    // We only want to show during active reconnection attempts
-    if (connectionInfo.state === 'connected') {
-      return null
-    }
-    // Show disconnected state only after failed reconnection attempts
-    if (connectionInfo.reconnectAttempt === 0) {
-      return null
-    }
-  }
-
-  const handleRetry = () => {
-    socketManager.retryConnection()
+  if (!connection || !state || state.status !== 'reconnecting') {
+    return null
   }
 
   return (
     <div className="fixed top-0 left-0 right-0 z-50 bg-yellow-600 text-white px-4 py-2 text-center shadow-lg">
-      {connectionInfo.state === 'connecting' && (
-        <div className="flex items-center justify-center gap-2">
-          <LoadingSpinner />
-          <span>Connecting to server...</span>
-        </div>
-      )}
-
-      {connectionInfo.state === 'reconnecting' && (
-        <div className="flex items-center justify-center gap-2">
-          <LoadingSpinner />
-          <span>
-            Reconnecting... (attempt {connectionInfo.reconnectAttempt} of{' '}
-            {connectionInfo.maxAttempts})
-          </span>
-        </div>
-      )}
-
-      {connectionInfo.state === 'disconnected' && connectionInfo.reconnectAttempt > 0 && (
-        <div className="flex items-center justify-center gap-3">
-          <span>Connection lost</span>
-          <button
-            onClick={handleRetry}
-            className="px-3 py-1 bg-white text-yellow-700 rounded font-medium hover:bg-yellow-100 transition-colors"
-          >
-            Retry
-          </button>
-        </div>
-      )}
+      <div className="flex items-center justify-center gap-3">
+        <LoadingSpinner />
+        <span>Connection lost. Reconnecting{state.attempt > 1 ? ` (attempt ${state.attempt})` : ''}...</span>
+        <button
+          onClick={connection.reconnectNow}
+          className="px-3 py-1 bg-white text-yellow-700 rounded font-medium hover:bg-yellow-100 transition-colors"
+        >
+          Retry now
+        </button>
+      </div>
     </div>
   )
 }
@@ -73,14 +32,7 @@ function LoadingSpinner() {
       fill="none"
       viewBox="0 0 24 24"
     >
-      <circle
-        className="opacity-25"
-        cx="12"
-        cy="12"
-        r="10"
-        stroke="currentColor"
-        strokeWidth="4"
-      />
+      <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
       <path
         className="opacity-75"
         fill="currentColor"
