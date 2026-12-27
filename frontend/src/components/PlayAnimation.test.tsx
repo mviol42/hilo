@@ -37,6 +37,22 @@ describe('PlayAnimation', () => {
     expect(screen.getByText('♦')).toBeInTheDocument()
   })
 
+  it('finishes on time even when the page keeps re-rendering', () => {
+    // Regression: a new onComplete function on every render used to restart
+    // the timer, so busy games left the overlay up indefinitely.
+    const onComplete = vi.fn()
+    const view = render(
+      <PlayAnimation cards={mockCards} playerName="Alice" nextTurnMessage="Your turn!" onComplete={() => onComplete()} />,
+    )
+    for (let i = 0; i < 10; i++) {
+      act(() => vi.advanceTimersByTime(200))
+      view.rerender(
+        <PlayAnimation cards={mockCards} playerName="Alice" nextTurnMessage="Your turn!" onComplete={() => onComplete()} />,
+      )
+    }
+    expect(onComplete).toHaveBeenCalledTimes(1)
+  })
+
   it('renders nothing when cards array is empty', () => {
     const onComplete = vi.fn()
 

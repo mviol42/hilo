@@ -307,10 +307,104 @@ async fn leaving_hands_leadership_to_the_next_player() {
     let room = server.create_room().await;
     let mut clients = lobby_of(&server, &room, 3).await;
     let second = clients[1].player_id.clone();
-    clients[0].cmd(Command::Leave).await.unwrap_err(); // answered with `rejected: removed`
+    clients[0].cmd(Command::Leave).await.unwrap();
     let s = clients[1].wait_for(|s| s.lobby.players.len() == 2).await;
     assert_eq!(s.lobby.leader_id, second);
     assert!(s.lobby.players[0].is_leader);
+}
+
+#[tokio::test]
+async fn the_last_player_leaving_closes_the_room() {
+    let d = dir();
+    let server = start(test_config(&d)).await;
+    let room = server.create_room().await;
+    let (me, mut c) = server.player(&room, "alone").await;
+    c.cmd(Command::Leave).await.unwrap();
+    assert_eq!(rejection(&mut c).await, "removed");
+    wait_until_gone(&server, &room).await;
+    assert_eq!(server.join_raw(&room, "late").await.status(), 404);
+    let mut again = server.connect_raw(&room, &me.token).await;
+    assert_eq!(rejection(&mut again).await, "room_not_found");
+}
+
+#[tokio::test]
+async fn a_lobby_everyone_walked_away_from_closes() {
+    let d = dir();
+    let server = start(test_config(&d)).await; // 300 ms grace
+    let room = server.create_room().await;
+    let mut clients = lobby_of(&server, &room, 2).await;
+    for c in clients.drain(..) {
+        c.close().await;
+    }
+    wait_until_gone(&server, &room).await;
+}
+
+#[tokio::test]
+async fn a_game_everyone_walked_away_from_closes() {
+    let d = dir();
+    let mut config = test_config(&d);
+    config.idle_unload = Duration::from_secs(600);
+    let server = start(config).await;
+    let room = server.create_room().await;
+    let mut clients = lobby_of(&server, &room, 2).await;
+    start_game(&mut clients, DeckStrategy::Standard).await;
+    let mut last = clients.pop().unwrap();
+    clients.pop().unwrap().close().await;
+    // One player still connected keeps the game alive well past the grace period.
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert!(server.status(&room).await.exists);
+    last.wait_for(|s| s.game.is_some()).await;
+    last.close().await;
+    wait_until_gone(&server, &room).await;
+}
+
+#[tokio::test]
+async fn a_room_abandoned_while_unloaded_is_gone_when_next_opened() {
+    let d = dir();
+    let mut config = test_config(&d);
+    config.lobby_grace = Duration::from_secs(1);
+    config.idle_unload = Duration::from_millis(100);
+    let server = start(config).await;
+    let room = server.create_room().await;
+    let (me, c) = server.player(&room, "p").await;
+    c.close().await;
+    while server.ctx.loaded_rooms().await > 0 {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(2100)).await; // > grace, in whole seconds
+    let mut again = server.connect_raw(&room, &me.token).await;
+    assert_eq!(rejection(&mut again).await, "room_not_found");
+    assert!(!server.status(&room).await.exists);
+}
+
+#[tokio::test]
+async fn leaving_from_the_results_screen_is_allowed_but_not_mid_game() {
+    let d = dir();
+    let server = start(test_config(&d)).await;
+    let room = server.create_room().await;
+    let mut clients = lobby_of(&server, &room, 2).await;
+    start_game(&mut clients, DeckStrategy::Standard).await;
+    let e = clients[1].cmd(Command::Leave).await.unwrap_err();
+    assert_eq!(e.code, "game_in_progress");
+    concurrent_setup(&mut clients).await;
+    play_out(&mut clients).await;
+    let mut leaver = clients.pop().unwrap();
+    leaver.cmd(Command::Leave).await.unwrap();
+    let s = clients[0].wait_for(|s| s.lobby.players.len() == 1).await;
+    assert!(s.game.is_some(), "the finished game stays visible to the others");
+    clients[0].cmd(Command::Leave).await.unwrap();
+    wait_until_gone(&server, &room).await;
+    drop(leaver);
+}
+
+async fn wait_until_gone(server: &TestServer, room: &str) {
+    for _ in 0..100 {
+        if !server.status(room).await.exists {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("room {room} was never closed");
 }
 
 /// Read until the server rejects this connection; returns the error code.
@@ -629,7 +723,12 @@ mod actor {
 #[tokio::test]
 async fn rooms_survive_a_restart() {
     let d = dir();
-    let server = start(test_config(&d)).await;
+    let config = || {
+        let mut c = test_config(&d);
+        c.lobby_grace = Duration::from_secs(30); // nobody is connected across the restart
+        c
+    };
+    let server = start(config()).await;
     let room = server.create_room().await;
     let (host, h) = server.player(&room, "host").await;
     let (guest, g) = server.player(&room, "guest").await;
@@ -641,7 +740,7 @@ async fn rooms_survive_a_restart() {
     }
     server.stop().await;
 
-    let server = start(test_config(&d)).await;
+    let server = start(config()).await;
     let h = server.connect(&room, &host.token).await;
     let g = server.connect(&room, &guest.token).await;
     let after = h.game();
@@ -656,6 +755,7 @@ async fn idle_rooms_unload_and_reload_transparently() {
     let d = dir();
     let mut config = test_config(&d);
     config.idle_unload = Duration::from_millis(200);
+    config.lobby_grace = Duration::from_secs(30); // unloaded, not abandoned
     let server = start(config).await;
     let room = server.create_room().await;
     let (host, h) = server.player(&room, "host").await;

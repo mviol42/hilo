@@ -78,6 +78,11 @@ impl AppCtx {
                 return None;
             }
         };
+        if state.abandoned(self.config.lobby_grace) {
+            tracing::info!(room = %short(id), "room was abandoned while unloaded; deleting");
+            let _ = self.persist.send(PersistOp::Delete { id: id.to_owned(), done: None });
+            return None;
+        }
         tracing::info!(room = %short(id), version = state.version, "room loaded from database");
         let handle = spawn_room(self.clone(), state);
         rooms.insert(id.to_owned(), handle.clone());

@@ -1,4 +1,4 @@
-import { createBrowserRouter, RouterProvider } from 'react-router-dom'
+import { createBrowserRouter, Navigate, RouterProvider } from 'react-router-dom'
 import { LandingPage } from '@/pages/LandingPage'
 import { JoinPage } from '@/pages/JoinPage'
 import { LobbyPage } from '@/pages/LobbyPage'
@@ -22,6 +22,10 @@ export const routes = [
   {
     path: '/game',
     element: <GamePage />,
+  },
+  {
+    path: '*',
+    element: <Navigate to="/" replace />,
   },
 ]
 

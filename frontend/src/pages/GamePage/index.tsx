@@ -190,11 +190,10 @@ export function GamePage() {
   }
 
   const handleBackToMenu = async () => {
-    if (lobby?.status === 'waiting') {
-      // Give up our seat; the room has already gone back to the lobby.
-      await send({ type: 'leave' }).catch(() => {})
-      clearSession(roomId)
-    }
+    // Give up our seat (allowed once the game is over); the last one out
+    // closes the room.
+    await send({ type: 'leave' }).catch(() => {})
+    clearSession(roomId)
     navigate('/')
   }
 
@@ -329,6 +328,7 @@ export function GamePage() {
 
       {!faceDownReveal && pilePickupInfo && (
         <PlayAnimation
+          key={`pickup-${gameState.lastAction?.seq}`}
           cards={pilePickupInfo.cards}
           playerName={pilePickupInfo.playerName}
           resultMessage={`${pilePickupInfo.playerId === playerId ? 'You' : pilePickupInfo.playerName} picked up ${pilePickupInfo.cardCount} cards`}
@@ -341,6 +341,7 @@ export function GamePage() {
 
       {!faceDownReveal && lastPlayedCards && lastPlayedCards.cards.length > 0 && (
         <PlayAnimation
+          key={`play-${gameState.lastAction?.seq}`}
           cards={lastPlayedCards.cards}
           playerName={lastPlayedCards.playerName}
           resultMessage={pileBlownInfo ? (pileBlownInfo.playerId === playerId ? 'Go again!' : 'Pile blown up!') : undefined}

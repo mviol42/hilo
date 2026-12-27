@@ -482,7 +482,7 @@ dependencies = [
 
 [[package]]
 name = "hilo-server"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "anyhow",
  "axum",

@@ -3,11 +3,12 @@
  */
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { createMemoryRouter, RouterProvider } from 'react-router-dom'
-import { describe, expect, it, beforeEach, vi } from 'vitest'
+import { afterEach, describe, expect, it, beforeEach, vi } from 'vitest'
 import { AppProviders } from '@/context'
 import type { ConnectionFactory } from '@/context/RoomContext'
 import { RoomConnection } from '@/services/connection'
 import { getSession, saveSession } from '@/services/sessions'
+import { apiClient } from '@/services/api'
 import { ConnectionStatus, ToastContainer } from '@/components'
 import { routes } from '@/router'
 import type { LobbyState, PlayerView } from '@/types'
@@ -69,6 +70,58 @@ const guestLobby = lobby({
 describe('room flows', () => {
   beforeEach(() => {
     saveSession(ROOM, { playerId: 'me', token: 'secret' })
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('a room that has closed sends you home with a message', async () => {
+    const app = renderApp(`/lobby?id=${ROOM}`)
+    await app.socketCount(1)
+    act(() => {
+      app.latest().open()
+      app.latest().receive({ t: 'rejected', error: { code: 'room_not_found', message: 'This room has closed' } })
+    })
+    await waitFor(() => expect(app.router.state.location.pathname).toBe('/'))
+    expect(await screen.findByText('That room has closed.')).toBeInTheDocument()
+    expect(getSession(ROOM)).toBeNull()
+  })
+
+  it('leaving the lobby goes home, not to the join page', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const app = renderApp(`/lobby?id=${ROOM}`)
+    await app.socketCount(1)
+    app.serve(app.latest(), 1, lobby({ players: [lobby().players[0]] }))
+    await screen.findByText('Waiting Room')
+    fireEvent.click(screen.getByRole('button', { name: /Leave/ }))
+    await waitFor(() => expect(app.latest().lastCommand()?.cmd).toEqual({ type: 'leave' }))
+    act(() => {
+      app.latest().ackLast()
+      app.latest().receive({ t: 'rejected', error: { code: 'removed', message: 'You left the room' } })
+    })
+    await waitFor(() => expect(app.router.state.location.pathname).toBe('/'))
+    expect(getSession(ROOM)).toBeNull()
+  })
+
+  it('the join page sends you home if the room is gone', async () => {
+    localStorage.clear()
+    vi.spyOn(apiClient, 'getRoomStatus').mockResolvedValue({ exists: false, status: null, playerCount: 0, joinable: false })
+    const app = renderApp(`/join?id=${ROOM}`)
+    await waitFor(() => expect(app.router.state.location.pathname).toBe('/'))
+    expect(await screen.findByText('That room has closed.')).toBeInTheDocument()
+  })
+
+  it('the join page says up front when a game is in progress', async () => {
+    localStorage.clear()
+    vi.spyOn(apiClient, 'getRoomStatus').mockResolvedValue({ exists: true, status: 'in_game', playerCount: 2, joinable: false })
+    renderApp(`/join?id=${ROOM}`)
+    expect(await screen.findByText(/already started/)).toBeInTheDocument()
+  })
+
+  it('unknown pages go home', async () => {
+    const app = renderApp('/nope')
+    await waitFor(() => expect(app.router.state.location.pathname).toBe('/'))
   })
 
   it('sends players without a seat to the join page', async () => {
@@ -236,5 +289,16 @@ describe('room flows', () => {
     await new Promise((r) => setTimeout(r, 20))
     expect(screen.getByText('Bob won!')).toBeInTheDocument()
     expect(app.router.state.location.pathname).toBe('/game')
+  })
+
+  it('back to menu after a game leaves the room', async () => {
+    const app = renderApp(`/game?id=${ROOM}`)
+    await app.socketCount(1)
+    app.serve(app.latest(), 50, inGame, view({ phase: 'ended', winner: 'bob', winnerName: 'Bob', playableCards: undefined }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Back to Menu' }))
+    await waitFor(() => expect(app.latest().lastCommand()?.cmd).toEqual({ type: 'leave' }))
+    act(() => app.latest().ackLast())
+    await waitFor(() => expect(app.router.state.location.pathname).toBe('/'))
+    expect(getSession(ROOM)).toBeNull()
   })
 })

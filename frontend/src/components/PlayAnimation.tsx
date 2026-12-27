@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { Card as CardType } from '@/types'
 import { Card } from './Card'
 
@@ -21,13 +21,19 @@ export function PlayAnimation({
   isPickup,
   onComplete
 }: PlayAnimationProps) {
+  // Re-renders of the page (other players' moves, presence changes) must not
+  // restart the timer, so the latest callback lives in a ref and the timer
+  // runs once per mount. The page gives each action its own `key`.
+  const onCompleteRef = useRef(onComplete)
   useEffect(() => {
-    // Auto-dismiss after animation completes
-    // Longer timeout if there's additional info to read
-    const hasExtra = resultMessage || nextTurnMessage
-    const timer = setTimeout(onComplete, hasExtra ? 1200 : 650)
+    onCompleteRef.current = onComplete
+  }, [onComplete])
+  const hasExtra = !!(resultMessage || nextTurnMessage)
+  const [duration] = useState(hasExtra ? 1200 : 650)
+  useEffect(() => {
+    const timer = setTimeout(() => onCompleteRef.current(), duration)
     return () => clearTimeout(timer)
-  }, [onComplete, resultMessage, nextTurnMessage])
+  }, [duration])
 
   if (cards.length === 0 && !isPickup) return null
 

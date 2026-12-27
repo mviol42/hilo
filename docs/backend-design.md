@@ -45,9 +45,16 @@ for a few minutes must therefore never cost anyone their seat:
 
 - **Lobby seats.** A player whose last socket closes keeps their seat, and their ready flag, for
   `LOBBY_GRACE_SECS` (15 minutes). Each disconnect starts a numbered grace timer, so a stale
-  timer can never remove someone who came back. When a room is loaded from the database
-  (restart, or after idling out of memory) every member gets a fresh grace period.
+  timer can never remove someone who came back.
 - **Games.** Nobody is ever removed for disconnecting: they are marked offline and can return.
+  Leaving is allowed in the lobby and from the results screen of a finished game ("Back to
+  Menu"), never mid-game.
+- **Closing.** A room is deleted as soon as its last member leaves (leave, removed, or seat
+  expired), and when nobody has had a connection open for `LOBBY_GRACE_SECS`, in a game too.
+  The latter also holds for a room that was unloaded from memory: one whose last change is older
+  than the grace period is deleted instead of loaded. Afterwards the room id answers 404 /
+  `rejected {code: "room_not_found"}`, and the client goes to the home page with "That room has
+  closed." The server acks a `leave` before closing that player's sockets.
 - **Starting.** Every non-leader must be ready, online or not, and there must be at least two
   players. Offline players who are ready are dealt in. Players are assumed to be talking to each
   other, so instead of automatic rules the leader can remove anyone holding things up (`kick`,

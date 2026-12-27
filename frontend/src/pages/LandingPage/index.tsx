@@ -67,7 +67,7 @@ export function LandingPage() {
     } catch (error) {
       const e = error as ApiError
       if (e.status === 404) {
-        setJoinError('Lobby not found')
+        setJoinError("That room doesn't exist or has closed.")
       } else if (e.status === 409) {
         setJoinError(e.message || 'Cannot join lobby (game may have started)')
       } else {

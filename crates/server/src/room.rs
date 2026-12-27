@@ -74,6 +74,12 @@ impl RoomState {
         RoomState { id, members: Vec::new(), status: RoomStatus::Waiting, game: None, version: 0, updated_at: now_secs() }
     }
 
+    /// Nobody has touched the room for `grace`. Only meaningful for a room
+    /// that is not loaded (nobody can be connected to it).
+    pub fn abandoned(&self, grace: Duration) -> bool {
+        Duration::from_secs(now_secs().saturating_sub(self.updated_at)) >= grace
+    }
+
     pub fn leader(&self) -> Option<&Member> {
         self.members.first()
     }
@@ -139,6 +145,10 @@ struct RoomActor {
     me: mpsc::WeakSender<RoomMsg>,
     rng: StdRng,
     last_activity: Instant,
+    /// Since when nobody has had a connection open (None while someone does).
+    empty_since: Option<tokio::time::Instant>,
+    /// Set when the last member left: the room is deleted at the next chance.
+    closing: bool,
 }
 
 pub fn spawn_room(ctx: Arc<AppCtx>, state: RoomState) -> RoomHandle {
@@ -154,10 +164,17 @@ pub fn spawn_room(ctx: Arc<AppCtx>, state: RoomState) -> RoomHandle {
         me: tx.downgrade(),
         rng: StdRng::from_rng(&mut rand::rng()),
         last_activity: Instant::now(),
+        empty_since: None,
+        closing: false,
     };
+    // Nobody can be connected to a room that was just created or loaded. Count
+    // the time it spent unloaded too: the last change to a room with nobody
+    // connected is (at the latest) when its last player went offline.
+    let offline_for = Duration::from_secs(now_secs().saturating_sub(actor.state.updated_at));
+    let now = tokio::time::Instant::now();
+    actor.empty_since = Some(now.checked_sub(offline_for).unwrap_or(now));
     // Nobody is connected yet: lobby members must (re)connect within the grace period.
     let members: Vec<String> = actor.state.members.iter().map(|m| m.id.clone()).collect();
-    let now = tokio::time::Instant::now();
     for m in members {
         actor.offline_since.insert(m.clone(), now);
         actor.schedule_grace(&m);
@@ -175,9 +192,13 @@ fn err(code: &str, message: &str) -> ErrorBody {
 
 impl RoomActor {
     async fn run(mut self) {
-        let tick_every = (self.ctx.config.idle_unload / 4).clamp(Duration::from_millis(50), Duration::from_secs(30));
+        let config = &self.ctx.config;
+        let tick_every = (config.idle_unload.min(config.lobby_grace) / 4).clamp(Duration::from_millis(50), Duration::from_secs(30));
         let mut tick = tokio::time::interval(tick_every);
         loop {
+            if self.closing && self.close().await {
+                return;
+            }
             tokio::select! {
                 msg = self.rx.recv() => match msg {
                     Some(RoomMsg::Shutdown { done }) => {
@@ -189,7 +210,10 @@ impl RoomActor {
                     None => return,
                 },
                 _ = tick.tick() => {
-                    if self.conns.is_empty()
+                    if self.is_abandoned() {
+                        tracing::info!(room = %short(&self.state.id), "everyone has been offline for the grace period; closing room");
+                        self.closing = true;
+                    } else if self.conns.is_empty()
                         && self.last_activity.elapsed() >= self.ctx.config.idle_unload
                         && self.try_unload().await
                     {
@@ -202,6 +226,14 @@ impl RoomActor {
 
     fn handle(&mut self, msg: RoomMsg) {
         self.last_activity = Instant::now();
+        if self.closing {
+            // The room is being deleted: answer as if it were already gone.
+            // Dropped reply channels read as "room not found" to the caller.
+            if let RoomMsg::Connect { reply, .. } = msg {
+                let _ = reply.send(Err(err("room_not_found", "This room has closed")));
+            }
+            return;
+        }
         match msg {
             RoomMsg::Join { name, reply } => {
                 let _ = reply.send(self.join(name));
@@ -262,6 +294,12 @@ impl RoomActor {
     }
 
     fn remove_member(&mut self, player: &str, reason: &str) {
+        self.remove_member_with(player, reason, None);
+    }
+
+    /// Remove a member and close their connections. `first` is sent to one of
+    /// those connections before it is closed (the ack of their own `leave`).
+    fn remove_member_with(&mut self, player: &str, reason: &str, first: Option<(ConnId, Utf8Bytes)>) {
         self.state.members.retain(|m| m.id != player);
         self.grace.remove(player);
         self.offline_since.remove(player);
@@ -269,8 +307,44 @@ impl RoomActor {
         let rejected = encode(&ServerMessage::Rejected { error: err("removed", reason) });
         for id in doomed {
             if let Some(c) = self.conns.remove(&id) {
+                if let Some((first_id, msg)) = &first
+                    && *first_id == id
+                {
+                    let _ = c.tx.try_send(msg.clone());
+                }
                 let _ = c.tx.try_send(rejected.clone());
             }
+        }
+        self.note_if_empty();
+        if self.state.members.is_empty() {
+            tracing::info!(room = %short(&self.state.id), "last player left; closing room");
+            self.closing = true;
+        }
+    }
+
+    /// Keep `empty_since` in step with whether anyone is connected.
+    fn note_if_empty(&mut self) {
+        if self.conns.is_empty() {
+            self.empty_since.get_or_insert_with(tokio::time::Instant::now);
+        } else {
+            self.empty_since = None;
+        }
+    }
+
+    /// Nobody has been connected for the grace period. Applies in a game too:
+    /// a game everyone walked away from is over.
+    fn is_abandoned(&self) -> bool {
+        self.conns.is_empty() && self.empty_since.is_some_and(|t| t.elapsed() >= self.ctx.config.lobby_grace)
+    }
+
+    /// Leaving is allowed in the lobby and from the results screen of a
+    /// finished game, never in the middle of one.
+    fn require_can_leave(&self) -> Result<(), ErrorBody> {
+        let ended = self.state.game.as_ref().is_some_and(|g| g.game.phase == Phase::Ended);
+        if self.state.status == RoomStatus::Waiting || ended {
+            Ok(())
+        } else {
+            Err(err("game_in_progress", "You can't leave in the middle of a game"))
         }
     }
 
@@ -368,6 +442,7 @@ impl RoomActor {
             return;
         }
         self.conns.insert(conn, Conn { player: player.clone(), tx });
+        self.note_if_empty();
         if was_connected {
             // Another tab: presence unchanged, just bring this connection up to date.
             let snapshot = self.snapshot_for(&player, &self.connected_players());
@@ -384,6 +459,7 @@ impl RoomActor {
         for id in conns {
             self.conns.remove(id);
         }
+        self.note_if_empty();
         let after = self.connected_players();
         let gone: Vec<String> = before.difference(&after).cloned().collect();
         if gone.is_empty() {
@@ -408,6 +484,19 @@ impl RoomActor {
             return;
         };
         tracing::debug!(room = %short(&self.state.id), player = %short(&player), ?cmd, "command");
+        if matches!(cmd, Command::Leave) {
+            // The ack has to reach the client before its connection is closed.
+            match self.require_can_leave() {
+                Ok(()) => {
+                    tracing::info!(room = %short(&self.state.id), player = %short(&player), "player left");
+                    let ack = encode(&ServerMessage::Ack { id, ok: true, error: None });
+                    self.remove_member_with(&player, "You left the room", Some((conn, ack)));
+                    self.commit();
+                }
+                Err(e) => self.send_to(&[conn], encode(&ServerMessage::Ack { id, ok: false, error: Some(e) })),
+            }
+            return;
+        }
         let result = self.apply_command(&player, cmd);
         let ack = match result {
             Ok(changed) => {
@@ -445,12 +534,7 @@ impl RoomActor {
                 m.name = name;
                 Ok(changed)
             }
-            Command::Leave => {
-                self.require_waiting()?;
-                tracing::info!(room = %short(&self.state.id), player = %short(player), "player left");
-                self.remove_member(player, "You left the room");
-                Ok(true)
-            }
+            Command::Leave => unreachable!("handled in command()"),
             Command::Kick { player_id } => {
                 self.require_waiting()?;
                 if !is_leader {
@@ -625,6 +709,20 @@ impl RoomActor {
         if self.ctx.persist.send(op).is_ok() {
             let _ = wait.await;
         }
+    }
+
+    /// Delete the room. Messages that raced with closing reach a room that no
+    /// longer exists (`room_not_found`).
+    async fn close(&mut self) -> bool {
+        self.state.members.clear();
+        let leftover: Vec<ConnId> = self.conns.keys().copied().collect();
+        let closed = encode(&ServerMessage::Rejected { error: err("room_not_found", "This room has closed") });
+        for id in leftover {
+            if let Some(c) = self.conns.remove(&id) {
+                let _ = c.tx.try_send(closed.clone());
+            }
+        }
+        self.try_unload().await
     }
 
     /// Write the room to the database and remove it from memory. Messages that

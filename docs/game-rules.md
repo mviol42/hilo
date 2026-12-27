@@ -7,6 +7,7 @@ The first player in the room is the leader; everyone else marks themselves ready
 * Every player must be ready, including players who are offline (e.g. their phone is locked). Offline players who are ready are dealt in and can come back to their seat at any time.
 * While waiting in the lobby, the leader can remove any player from the room (for example someone who left and isn't coming back). Players can't be removed once a game has started.
 * If the leader is offline for more than a few minutes, the next connected player becomes the leader.
+* A room closes when everyone has left it, or when nobody has been connected for 15 minutes.
 
 ## SETUP
 The game is played with 1 standard, 52 card deck for every 4 people. For example, 2-4 players will use 1 deck, 5-8 players use 2 deck, 9-12 players use 3 decks; No jokers are used. A game has 2 to 12 players.

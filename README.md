@@ -38,7 +38,7 @@ To serve the built frontend from the Rust server instead: `cd frontend && npm ru
 | `PORT` | `3000` | Listen port |
 | `DATABASE_PATH` | `data/hilo.db` | SQLite file |
 | `STATIC_DIR` | `frontend/dist` if present | Built SPA to serve |
-| `LOBBY_GRACE_SECS` | `900` | How long a disconnected player keeps their lobby seat (in a game, seats are never lost) |
+| `LOBBY_GRACE_SECS` | `900` | How long a disconnected player keeps their lobby seat (in a game, seats are never lost), and how long a room with nobody connected stays open |
 | `LEADER_HANDOFF_SECS` | `180` | How long the leader may be disconnected from the lobby before the first connected player becomes leader |
 | `ROOM_IDLE_UNLOAD_SECS` | `600` | Unload rooms from memory after this long without connections |
 | `ROOM_RETENTION_SECS` | `86400` | Delete rooms untouched for this long |

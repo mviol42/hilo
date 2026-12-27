@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react'
 import { useSearchParams, useNavigate } from 'react-router-dom'
 import { apiClient, ApiError } from '@/services/api'
 import { getSession } from '@/services/sessions'
+import { ROOM_CLOSED_MESSAGE } from '@/hooks/useRoomSession'
 import { usePlayer, useUI } from '@/context'
 import { Button, Input } from '@/components'
 
@@ -19,11 +20,36 @@ export function JoinPage() {
   useEffect(() => {
     if (!lobbyId) {
       navigate('/')
-    } else if (getSession(lobbyId)) {
+      return
+    }
+    if (getSession(lobbyId)) {
       // Already have a seat in this room (e.g. reopened the invite link).
       navigate(`/lobby?id=${lobbyId}`, { replace: true })
+      return
     }
-  }, [lobbyId, navigate])
+    // Say up front if the room is gone or can't be joined, instead of after
+    // the player has typed their name.
+    let cancelled = false
+    apiClient
+      .getRoomStatus(lobbyId)
+      .then((room) => {
+        if (cancelled) return
+        if (!room.exists) {
+          showToast(ROOM_CLOSED_MESSAGE, 'info')
+          navigate('/', { replace: true })
+        } else if (room.status === 'in_game') {
+          setJoinError('This game has already started. You can join when they start the next one.')
+        } else if (!room.joinable) {
+          setJoinError('This lobby is full.')
+        }
+      })
+      .catch(() => {
+        // Offline or server error: let the Join button report it.
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [lobbyId, navigate, showToast])
 
   const handleJoinLobby = async () => {
     if (!lobbyId) return
